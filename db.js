@@ -1,0 +1,51 @@
+import { VERSION, STORES, seed, validateBackup } from './model.js';
+const req = r => new Promise((resolve, reject) => { r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+const done = t => new Promise((resolve, reject) => { t.oncomplete = resolve; t.onabort = () => reject(t.error || new Error('Transaktion abgebrochen')); t.onerror = () => { }; });
+export async function openDB(name = 'TrainingLog') { const r = indexedDB.open(name, VERSION); r.onupgradeneeded = e => { const db = r.result; if (e.oldVersion < 1) {
+    const data = seed();
+    for (const k of STORES) {
+        const s = db.createObjectStore(k, { keyPath: 'id' });
+        if (['sessions', 'weights', 'notes'].includes(k))
+            s.createIndex('date', 'date', { unique: k === 'notes' });
+        if (k === 'sessions') {
+            s.createIndex('state', 'state');
+            s.createIndex('templateId', 'templateId');
+            s.createIndex('locationId', 'locationId');
+        }
+        if (k === 'devices')
+            s.createIndex('locationId', 'locationId');
+        if (k === 'weights')
+            s.createIndex('scaleId', 'scaleId');
+        for (const v of data[k])
+            s.put(v);
+    }
+} }; const db = await req(r); db.onversionchange = () => db.close(); return db; }
+export async function readAll(db) { const t = db.transaction(STORES, 'readonly'), end = done(t); const [data] = await Promise.all([Promise.all(STORES.map(k => req(t.objectStore(k).getAll()))), end]); return Object.fromEntries(STORES.map((k, i) => [k, data[i]])); }
+export async function putMany(db, entries) { const t = db.transaction([...new Set(entries.map(([k]) => k))], 'readwrite'), end = done(t); try {
+    for (const [k, v] of entries)
+        t.objectStore(k).put(v);
+}
+catch (e) {
+    t.abort();
+    await end.catch(() => { });
+    throw e;
+} await end; }
+export async function put(db, k, v) { return putMany(db, [[k, v]]); }
+export async function remove(db, k, id) { const t = db.transaction(k, 'readwrite'), end = done(t); t.objectStore(k).delete(id); await end; }
+export async function start(db, v) { const t = db.transaction('sessions', 'readwrite'), end = done(t), s = t.objectStore('sessions'); let selected = v; const r = s.index('state').get('active'); r.onsuccess = () => { if (r.result)
+    selected = r.result;
+else
+    s.add(v); }; await end; return selected; }
+export async function restore(db, b) { const d = validateBackup(b); const t = db.transaction(STORES, 'readwrite'), end = done(t); try {
+    for (const k of STORES) {
+        const s = t.objectStore(k);
+        s.clear();
+        for (const r of d[k])
+            s.add(r);
+    }
+}
+catch (e) {
+    t.abort();
+    await end.catch(() => { });
+    throw e;
+} await end; return d; }
