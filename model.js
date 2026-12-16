@@ -1,4 +1,4 @@
-export const VERSION = 1;
+export const VERSION = 2;
 export const STORES = ['plans', 'templates', 'exercises', 'locations', 'devices', 'sessions', 'scales', 'weights', 'notes', 'settings'];
 export const TYPES = { 'total': 'Gesamtgewicht', 'side': 'Gewicht je Seite', 'dumbbell': 'Gewicht je Kurzhantel', 'machine': 'Gerätegewicht', 'stack': 'Steckgewicht', 'none': 'Nicht zutreffend' };
 export const UNITS = ['Push A', 'Pull A', 'Legs A', 'Push B', 'Pull B', 'Legs B'];
@@ -18,10 +18,53 @@ else {
 export function parse(raw, integer = false, allowRir = false) { const original = String(raw ?? '').trim(); const s = allowRir ? original.replace(/\s*RIR$/i, '').trim() : original; if (!s)
     return { value: null, valid: !original }; if (!(integer ? /^\d+$/ : /^\d+(?:[,.]\d+)?$/).test(s))
     return { value: null, valid: false }; const value = Number(s.replace(',', '.')); return { value: Number.isFinite(value) && (!integer || Number.isSafeInteger(value)) ? value : null, valid: Number.isFinite(value) && (!integer || Number.isSafeInteger(value)) }; }
+// V2: retain numeric single values; use canonical strings only for ranges and open RIR values.
+const invalid = () => ({ value: null, valid: false });
+export function parseReps(raw) {
+    const r = parse(raw);
+    return r.valid && r.value !== null && !(Number.isSafeInteger(r.value) || Number.isSafeInteger(r.value * 2)) ? invalid() : r;
+}
+export function parseRir(raw) {
+    const original = String(raw ?? '').trim();
+    if (!original) return { value: null, valid: true };
+    const s = original.replace(/\s*RIR$/i, '').trim();
+    const single = parse(s, true);
+    if (single.valid && single.value !== null) return single;
+    const plus = s.match(/^(\d+)\s*\+$/);
+    if (plus) {
+        const r = parse(plus[1], true);
+        return r.valid ? { value: String(r.value) + '+', valid: true } : invalid();
+    }
+    const pair = s.match(/^(\d+)\s*[-–—]\s*(\d+)$/);
+    if (!pair) return invalid();
+    const a = parse(pair[1], true), b = parse(pair[2], true);
+    return a.valid && b.valid && a.value <= b.value
+        ? { value: a.value === b.value ? a.value : a.value + '–' + b.value, valid: true } : invalid();
+}
+export function parseTargetWeight(raw) {
+    const original = String(raw ?? '').trim();
+    if (!original) return { value: null, valid: true };
+    const s = original.replace(/\s*kg$/i, '').trim();
+    const single = parse(s);
+    if (single.valid && single.value !== null) return single;
+    const pair = s.match(/^(\d+(?:[,.]\d+)?)\s*[-–—]\s*(\d+(?:[,.]\d+)?)$/);
+    if (!pair) return invalid();
+    const a = parse(pair[1]), b = parse(pair[2]);
+    return a.valid && b.valid && a.value <= b.value
+        ? { value: a.value === b.value ? a.value : String(a.value).replace('.', ',') + '–' + String(b.value).replace('.', ','), valid: true } : invalid();
+}
+export function parseActual(k, raw) {
+    return k === 'rir' ? parseRir(raw) : k === 'reps' ? parseReps(raw) : parse(raw);
+}
+// Old invalid text must remain unrecorded, even if it would now be valid.
+export function legacyUnrecorded(k, raw, value) {
+    return value === null && (k === 'reps' || k === 'rir') &&
+        !parse(raw, true, k === 'rir').valid && parseActual(k, raw).valid && parseActual(k, raw).value !== null;
+}
 export const fmt = v => v == null ? 'Nicht eingetragen' : String(v).replace('.', ',');
 export const target = () => ({ id: id(), weight: null, reps: '', rir: '' });
 export const set = (t = target(), basis = 'total', origin = 'extra') => ({ id: id(), target: clone(t), basis, origin, weight: null, reps: null, rir: null, raw: {}, skipped: false });
-export const status = (s, basis) => s.skipped ? 'Ausgelassen' : Object.values(s.raw || {}).some((v) => v !== '' && v != null) && ['weight', 'reps', 'rir'].some(k => !parse(s.raw?.[k] ?? '', k !== 'weight', k === 'rir').valid) ? 'Unvollständig' : s.reps != null && s.rir != null && (s.weight != null || basis === 'none') ? 'Dokumentiert' : [s.weight, s.reps, s.rir].some(v => v != null) || Object.values(s.raw || {}).some(Boolean) ? 'Unvollständig' : 'Geplant / nicht dokumentiert';
+export const status = (s, basis) => s.skipped ? 'Ausgelassen' : Object.values(s.raw || {}).some((v) => v !== '' && v != null) && ['weight', 'reps', 'rir'].some(k => !parseActual(k, s.raw?.[k] ?? '').valid || legacyUnrecorded(k, s.raw?.[k] ?? '', s[k])) ? 'Unvollständig' : s.reps != null && s.rir != null && (s.weight != null || basis === 'none') ? 'Dokumentiert' : [s.weight, s.reps, s.rir].some(v => v != null) || Object.values(s.raw || {}).some(Boolean) ? 'Unvollständig' : 'Geplant / nicht dokumentiert';
 export const seed = () => ({ plans: [{ id: 'main', name: 'Mein Trainingsplan' }], templates: UNITS.map((name, i) => ({ id: 'unit-' + i, planId: 'main', name, items: [] })), exercises: [], locations: [], devices: [], sessions: [], scales: [], weights: [], notes: [], settings: [{ id: 'prefs', lastBackup: null }] });
 export function snapshot(t, data, locationId = null) {
     const items = t.items.map(p => { const loc = locationId ?? p.locationId ?? null; const dev = data.devices.find(d => d.id === p.deviceId && d.locationId === loc); return { id: id(), plannedItemId: p.id, exerciseId: p.exerciseId, name: data.exercises.find(e => e.id === p.exerciseId)?.name || 'Übung', deviceId: dev?.id ?? null, deviceName: dev?.name ?? '', locationId: loc, locationName: data.locations.find(l => l.id === loc)?.name || '', basis: p.basis ?? dev?.basis ?? 'total', hint: p.hint || '', note: '', skipped: false, sets: p.sets.map(t => set(t, p.basis ?? dev?.basis ?? 'total', 'planned')) }; });
@@ -41,12 +84,17 @@ const text = v => typeof v === 'string';
 const nonneg = v => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 const optional = (v, fn) => v === null || fn(v);
 const int = v => nonneg(v) && Number.isSafeInteger(v);
+const half = v => nonneg(v) && (Number.isSafeInteger(v) || Number.isSafeInteger(v * 2));
+const canonical = (v, parser) => typeof v === 'string' && parser(v).valid && parser(v).value === v;
+const rirValue = v => int(v) || canonical(v, parseRir);
+const targetWeight = v => nonneg(v) || canonical(v, parseTargetWeight);
 const validDate = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v)) && new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v;
 export function validateBackup(b) {
     const fail = m => { throw new Error('Ungültiges Backup: ' + m); };
-    if (!b || b.format !== 'TrainingLog' || b.version !== VERSION || !text(b.exportedAt) || !b.data)
+    if (!b || b.format !== 'TrainingLog' || ![1, VERSION].includes(b.version) || !text(b.exportedAt) || !b.data)
         fail('Format oder Schema-Version');
     const d = b.data;
+    const legacy = b.version === 1;
     const maps = {};
     for (const k of STORES) {
         if (!Array.isArray(d[k]))
@@ -70,7 +118,7 @@ export function validateBackup(b) {
         check(a && text(a.id) && a.id && !seen.has(a.id), 'Unter-ID');
         seen.add(a.id);
     } };
-    const tar = t => { check(t && text(t.id) && t.id && optional(t.weight, nonneg) && text(t.reps) && text(t.rir), 'Zielwerte'); };
+    const tar = t => { check(t && text(t.id) && t.id && optional(t.weight, legacy ? nonneg : targetWeight) && text(t.reps) && text(t.rir), 'Zielwerte'); };
     const planned = p => { rel('exercises', p.exerciseId); rel('locations', p.locationId, true); rel('devices', p.deviceId, true); if (p.deviceId)
         check(maps.devices.get(p.deviceId).locationId === p.locationId, 'Plangerätestandort'); basis(p.basis); fields(p, ['hint']); ids(p.sets); p.sets.forEach(tar); };
     for (const k of ['plans', 'templates', 'exercises', 'locations', 'devices', 'scales'])
@@ -121,9 +169,9 @@ export function validateBackup(b) {
                 tar(s.target);
                 basis(s.basis);
                 check(['planned', 'extra'].includes(s.origin), 'Satzherkunft');
-                check(optional(s.weight, nonneg) && optional(s.reps, int) && optional(s.rir, int) && typeof s.skipped === 'boolean' && s.raw && typeof s.raw === 'object' && !Array.isArray(s.raw), 'Satzwerte');
+                check(optional(s.weight, nonneg) && optional(s.reps, legacy ? int : half) && optional(s.rir, legacy ? int : rirValue) && typeof s.skipped === 'boolean' && s.raw && typeof s.raw === 'object' && !Array.isArray(s.raw), 'Satzwerte');
                 for (const [k, v] of Object.entries(s.raw)) {
-                    check(['weight', 'reps', 'rir'].includes(k) && text(v) && parse(v, k !== 'weight', k === 'rir').value === s[k], 'Rohwert');
+                    check(['weight', 'reps', 'rir'].includes(k) && text(v) && (legacy ? parse(v, k !== 'weight', k === 'rir').value === s[k] : (parseActual(k, v).value === s[k] || legacyUnrecorded(k, v, s[k]))), 'Rohwert');
                 }
             }
         }
@@ -140,6 +188,13 @@ export function validateBackup(b) {
     check(new Set(d.notes.map(n => n.date)).size === d.notes.length, 'Doppelte Tagesnotiz');
     check(d.settings.length === 1 && maps.settings.has('prefs') && optional(d.settings[0].lastBackup, text), 'Einstellungen');
     return Object.fromEntries(STORES.map(k => [k, d[k]]));
+}
+export function noteDates(data) {
+    return [...new Set([
+        ...data.notes.filter(n => n.text.trim()).map(n => n.date),
+        ...data.weights.filter(w => w.note.trim()).map(w => w.date),
+        ...data.sessions.filter(s => s.note.trim() || s.items.some(x => x.note.trim())).map(s => s.date)
+    ])].sort().reverse();
 }
 export function backup(data) { return { format: 'TrainingLog', version: VERSION, exportedAt: now(), data: clone(data) }; }
 export function report(data, from, to) { if (!from || !to || from > to)
@@ -163,6 +218,6 @@ export function report(data, from, to) { if (!from || !to || from > to)
     }
     for (const n of data.notes.filter(n => n.date === date))
         if (n.text)
-            out.push('Tagesnotiz: ' + n.text);
+            out.push('Zusatzinformationen / Tagesnotiz: ' + n.text);
 } if (!dates.length)
     out.push('Keine Einträge im Zeitraum.'); out.push('\nENDE DES TRAININGSBERICHTS'); return out.join('\n'); }

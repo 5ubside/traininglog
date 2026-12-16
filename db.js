@@ -19,7 +19,8 @@ export async function openDB(name = 'TrainingLog') { const r = indexedDB.open(na
         for (const v of data[k])
             s.put(v);
     }
-} }; const db = await req(r); db.onversionchange = () => db.close(); return db; }
+} // V1 → V2: same stores and indexes; existing records are deliberately not rewritten.
+}; const db = await req(r); db.onversionchange = () => db.close(); return db; }
 export async function readAll(db) { const t = db.transaction(STORES, 'readonly'), end = done(t); const [data] = await Promise.all([Promise.all(STORES.map(k => req(t.objectStore(k).getAll()))), end]); return Object.fromEntries(STORES.map((k, i) => [k, data[i]])); }
 export async function putMany(db, entries) { const t = db.transaction([...new Set(entries.map(([k]) => k))], 'readwrite'), end = done(t); try {
     for (const [k, v] of entries)
