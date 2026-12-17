@@ -19,7 +19,7 @@ export async function openDB(name = 'TrainingLog') { const r = indexedDB.open(na
         for (const v of data[k])
             s.put(v);
     }
-} // V1 → V2 → V3 → V4: same stores and indexes; new optional fields, old records unchanged.
+} // V1 → V2 → V3 → V4 → V5: same stores and indexes; new optional fields, old records unchanged.
 }; const db = await req(r); db.onversionchange = () => db.close(); return db; }
 export async function readAll(db) { const t = db.transaction(STORES, 'readonly'), end = done(t); const [data] = await Promise.all([Promise.all(STORES.map(k => req(t.objectStore(k).getAll()))), end]); return Object.fromEntries(STORES.map((k, i) => [k, data[i]])); }
 export async function putMany(db, entries) { const t = db.transaction([...new Set(entries.map(([k]) => k))], 'readwrite'), end = done(t); try {
@@ -50,3 +50,22 @@ catch (e) {
     await end.catch(() => { });
     throw e;
 } await end; return d; }
+
+// Skip a planned unit without creating a duplicate or replacing existing performance.
+export async function skipUnit(db,v) {
+    const t=db.transaction('sessions','readwrite'),end=done(t),store=t.objectStore('sessions');
+    let conflict=false;
+    const r=store.getAll();
+    r.onsuccess=()=>{if(r.result.some(s=>s.templateId===v.templateId&&s.date===v.date)){conflict=true;return;}store.add(v);};
+    await end;
+    if(conflict)throw Error('Für diese Einheit existiert an diesem Datum bereits ein Training.');
+    return v;
+}
+export async function resumeSkipped(db,v) {
+    const t=db.transaction('sessions','readwrite'),end=done(t),store=t.objectStore('sessions');let conflict=false;
+    const r=store.getAll();
+    r.onsuccess=()=>{if(r.result.some(s=>s.state==='active')||!r.result.some(s=>s.id===v.id&&s.state==='skipped')){conflict=true;return;}store.put(v);};
+    await end;
+    if(conflict)throw Error('Bitte das aktive Training zuerst abschließen.');
+    return v;
+}

@@ -31,3 +31,12 @@ nav{background:#101011f5;border-top-color:#29292b}nav button[aria-current=page]{
 .wheel-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.wheel-column{display:grid;min-width:0;text-align:center;gap:6px}.wheel-column>small{font-size:12px}.wheel-frame{position:relative;background:#242427;border-radius:15px;overflow:hidden}.wheel-frame:before{content:'';position:absolute;inset:calc(50% - 22px) 6px auto;height:44px;background:#38383d;border-radius:10px;pointer-events:none;z-index:0}.number-wheel{height:220px;overflow-y:auto;scroll-snap-type:y mandatory;overscroll-behavior:contain;scrollbar-width:none;padding:88px 0;box-sizing:border-box;position:relative;touch-action:pan-y;-webkit-overflow-scrolling:touch}.number-wheel::-webkit-scrollbar{display:none}.wheel-option{display:block;width:100%;border:0;background:transparent;color:#a6a6ae;height:44px;min-height:44px;padding:0;scroll-snap-align:center;font-size:21px;font-weight:500;line-height:44px;font-variant-numeric:tabular-nums;position:relative}.wheel-option[aria-pressed=true]{color:#fff;font-size:24px;font-weight:720}.wheel-value{font-size:12px;color:#a5c9ff;font-variant-numeric:tabular-nums}
 .coach-unavailable{border:1px solid #4d3e2d;background:#292218;border-radius:13px;padding:11px;color:#f2c789;margin:8px 0}.coach-unavailable strong{font-size:14px}.coach-unavailable p{font-size:12px;margin:6px 0;color:#e3cda9}.coach-unavailable summary{font-size:13px;font-weight:600;min-height:44px;display:list-item;padding-top:12px}
 .drag-handle{background:transparent;border:0;color:#929299;font-size:27px;font-weight:500;min-width:44px;width:44px;min-height:44px;padding:0;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;cursor:grab}.exercise-card.drop-target{outline:2px solid #88b8fd;outline-offset:2px}.exercise-card.drag-source{opacity:.55;border-color:#86b4f7}.exercise-card>summary{gap:7px}.exercise-heading{flex:1;min-width:0}.exercise-heading strong{overflow-wrap:anywhere}
+
+/* V1.4: keep review compact; deliberate omissions are not errors. */
+button.unit.unit-skipped{border-color:#55565d;background:#19191c}
+.review-group{border-top:1px solid var(--line);margin-top:5px}
+.review-group>summary{display:flex;justify-content:space-between;gap:12px;padding:12px 0;min-height:60px}
+.review-heading{display:grid;gap:4px;min-width:0}
+.review-heading strong{font-size:17px}
+.review-group .issue{padding-left:12px}
+.review-group[open]>summary .chevron{transform:rotate(180deg)}

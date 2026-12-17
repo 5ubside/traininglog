@@ -9,7 +9,7 @@ const key = (v,label) => text(v,label,160);
 const list = (v,label,max=500) => { if (!Array.isArray(v) || v.length > max) err(label + ' ist keine gültige Liste.'); return v; };
 const date = v => { if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v) || !Number.isFinite(Date.parse(v)) || new Date(v+'T00:00:00Z').toISOString().slice(0,10) !== v) err('Ungültiges Datum.'); return v; };
 const basis = v => { if (!Object.hasOwn(M.TYPES,v)) err('Ungültige Gewichtsbezugsart.'); return v; };
-const norm = v => v.trim().normalize('NFC').toLocaleLowerCase('de');
+const norm = v => v.trim().normalize('NFC').toLocaleLowerCase('de').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 function findUnique(arr, pred, name) {
     const candidates = arr.filter(pred);
@@ -26,17 +26,59 @@ function goal(t) {
     if (reps.includes('-')) {const [a,b]=reps.split('-').map(x=>Number(x.trim().replace(',','.'))); if(a>b) err('Wiederholungsbereich absteigend.');}
     return {id:M.id(),weight:w.value,reps:reps.replace(/\s*-\s*/g,'–').replaceAll('.',','),rir:rr.value == null ? '' : M.fmt(rr.value)};
 }
-function resolver(data, collection, ref, name, extra = {}, pred = () => true) {
+function resolver(data, collection, ref, name, extra = {}, pred = () => true, aliases=[]) {
     const r = data[collection];
     let x = findUnique(r, a=>a.id===ref || a.coachKey===ref, ref);
     // Exact names are a conservative fallback only if a unique scoped match exists.
-    if (!x && name) x = findUnique(r,a=>pred(a)&&norm(a.name)===norm(name),name);
+    if (!x && name) x = findUnique(r,a=>pred(a)&&[name,...aliases].some(n=>norm(a.name)===norm(n)),name);
     if (x && !pred(x)) err('Unpassende Zuordnung: ' + ref);
     if (!x) { if (!name) err('Unbekannte ID: ' + ref); x={id:M.id(),coachKey:ref,name,...extra}; r.push(x); }
     else if (!x.coachKey) x.coachKey=ref;
     else if (x.coachKey !== ref && x.id !== ref) err('Für '+name+' bereits eine andere Coach-ID vorhanden. Bitte diese verwenden.');
     return x;
 }
+function prepareCatalog(file,data,setup=false){
+    const warnings=[];
+    const refs = {locations:new Map(),devices:new Map(),scales:new Map(),exercises:new Map()};
+    const addRef = (k,r,make) => { const id=key(r?.id,k+'-ID'); if(refs[k].has(id)) err('Doppelte ID in '+k+': '+id); const v=make(r,id); refs[k].set(id,v); return v; };
+    const get = (k,id,nullable=true) => {
+        if(id==null || id==='') { if(nullable) return null; err(k+'-ID fehlt.'); }
+        return refs[k].get(id) || findUnique(data[k],r=>r.id===id||r.coachKey===id,id) || err('Unbekannte '+k+'-ID: '+id);
+    };
+    for(const l of list(file.locations??[],'Standorte')) addRef('locations',l,(r,id)=>resolver(data,'locations',id,text(r.name,'Standortname',160),{chain:optionalText(r.chain,'Kette',160)}));
+    for(const r of list(file.scales??[],'Waagen')) addRef('scales',r,(r,id)=>resolver(data,'scales',id,text(r.name,'Waagenname',160)));
+    for(const r of list(file.exercises??[],'Übungen')) addRef('exercises',r,(r,id)=>resolver(data,'exercises',id,text(r.name,'Übungsname',160)));
+    for(const r of list(file.devices??[],'Geräte')) addRef('devices',r,(r,id)=>{
+        const location=get('locations',r.location,false), b=basis(r.basis);
+        const d=resolver(data,'devices',id,text(r.name,'Gerätename',160),{locationId:location.id, basis:b, manufacturer:optionalText(r.manufacturer,'Hersteller',160),model:optionalText(r.model,'Modell',160),note:optionalText(r.note,'Gerätenotiz'),exerciseIds:[]},d=>d.locationId===location.id,setup?list(r.matchNames??[],'Alternative Gerätenamen',20).map(v=>text(v,'Gerätename',160)):[]);
+        if(d.basis!==b && !setup) err('Bezugsart des vorhandenen Geräts weicht ab: '+d.name);
+        if(d.basis!==b && setup)warnings.push(d.name+': vorhandene Gewichtsbezugsart bleibt erhalten.');
+        if(r.targetGroup!=null){
+            const group=key(r.targetGroup,'Coach-Gerätegruppe');
+            if(d.targetGroup&&d.targetGroup!==group)warnings.push(d.name+': vorhandene Coach-Gerätegruppe bleibt erhalten.');
+            else if(d.basis===b)d.targetGroup=group;
+        }
+        if(r.planLabels!=null){
+            const labels=list(r.planLabels,'Geräte-Planbezeichnungen',30).map(v=>text(v,'Planbezeichnung',160));
+            d.planLabels=[...new Set([...(d.planLabels||[]),...labels])];
+        }
+        for(const e of list(r.exercises??[],'Geräteübungen')){ const ex=get('exercises',e,false); if(!d.exerciseIds.includes(ex.id)) d.exerciseIds.push(ex.id); }
+        return d;
+    });
+    return {get,warnings};
+}
+// A setup import adds only reference data. No plans, actual sets, weights or notes are overwritten.
+export function prepareSetup(file,original){
+    if(!file||file.format!=='TrainingLogSetup'||file.version!==1)err('Ungültige Standortdatei.');
+    if(Object.keys(file).some(k=>!['format','version','name','locations','exercises','devices'].includes(k)))err('Standortdatei enthält unerlaubte Daten.');
+    const data=M.clone(original);
+    const {warnings}=prepareCatalog(file,data,true);
+    M.validateBackup(M.backup(data));
+    const entries=[];
+    for(const k of ['locations','exercises','devices'])for(const r of data[k])if(!same(original[k].find(v=>v.id===r.id),r))entries.push([k,r]);
+    return {data,entries,info:{setup:true,name:text(file.name,'Name',160),count:entries.length,locations:data.locations.length,devices:data.devices.length,conflicts:warnings}};
+}
+export const prepareImport=(file,data)=>file?.format==='TrainingLogSetup'?prepareSetup(file,data):preparePlan(file,data);
 export function preparePlan(file, original) {
     if (!file || file.format !== 'TrainingLogPlan' || file.version !== 1) err('Falsches Format. Erwartet: TrainingLogPlan, Version 1 (kein Backup).');
     const data=M.clone(original), planKey=key(file.id,'Plan-ID'), archiveId='week:'+planKey;
@@ -49,22 +91,7 @@ export function preparePlan(file, original) {
         if(!same(existingArchive.source, planSource)) err('Diese Plan-ID existiert bereits mit anderem Inhalt. Verwende eine neue Revisions-ID.');
         err('Dieser Plan wurde bereits importiert. Keine Daten wurden geändert.');
     }
-    const refs = {locations:new Map(),devices:new Map(),scales:new Map(),exercises:new Map()};
-    const addRef = (k,r,make) => { const id=key(r?.id,k+'-ID'); if(refs[k].has(id)) err('Doppelte ID in '+k+': '+id); const v=make(r,id); refs[k].set(id,v); return v; };
-    const get = (k,id,nullable=true) => {
-        if(id==null || id==='') { if(nullable) return null; err(k+'-ID fehlt.'); }
-        return refs[k].get(id) || findUnique(data[k],r=>r.id===id||r.coachKey===id,id) || err('Unbekannte '+k+'-ID: '+id);
-    };
-    for(const l of list(file.locations??[],'Standorte')) addRef('locations',l,(r,id)=>resolver(data,'locations',id,text(r.name,'Standortname',160),{chain:optionalText(r.chain,'Kette',160)}));
-    for(const r of list(file.scales??[],'Waagen')) addRef('scales',r,(r,id)=>resolver(data,'scales',id,text(r.name,'Waagenname',160)));
-    for(const r of list(file.exercises??[],'Übungen')) addRef('exercises',r,(r,id)=>resolver(data,'exercises',id,text(r.name,'Übungsname',160)));
-    for(const r of list(file.devices??[],'Geräte')) addRef('devices',r,(r,id)=>{
-        const location=get('locations',r.location,false), b=basis(r.basis);
-        const d=resolver(data,'devices',id,text(r.name,'Gerätename',160),{locationId:location.id, basis:b, manufacturer:optionalText(r.manufacturer,'Hersteller',160),model:optionalText(r.model,'Modell',160),note:optionalText(r.note,'Gerätenotiz'),exerciseIds:[]},d=>d.locationId===location.id);
-        if(d.basis!==b) err('Bezugsart des vorhandenen Geräts weicht ab: '+d.name);
-        for(const e of list(r.exercises??[],'Geräteübungen')){ const ex=get('exercises',e,false); if(!d.exerciseIds.includes(ex.id)) d.exerciseIds.push(ex.id); }
-        return d;
-    });
+    const {get}=prepareCatalog(file,data);
     let count=0, setCount=0;
     const templates=[];
     for(const u of units) {
@@ -135,7 +162,7 @@ export function preparePlan(file, original) {
     return {data,entries,info};
 }
 export function coachSpec(data) {
-    const catalog=Object.fromEntries(['exercises','locations','devices'].map(k=>[k,data[k].map(r=>({id:r.coachKey||r.id,name:r.name,...(k==='devices'?{location:data.locations.find(l=>l.id===r.locationId)?.coachKey||r.locationId,basis:r.basis,exercises:r.exerciseIds.map(id=>data.exercises.find(e=>e.id===id)?.coachKey||id)}:{})}))]));
+    const catalog=Object.fromEntries(['exercises','locations','devices'].map(k=>[k,data[k].map(r=>({id:r.coachKey||r.id,name:r.name,...(k==='devices'?{location:data.locations.find(l=>l.id===r.locationId)?.coachKey||r.locationId,basis:r.basis,...(r.targetGroup?{targetGroup:r.targetGroup}:{}),exercises:r.exerciseIds.map(id=>data.exercises.find(e=>e.id===id)?.coachKey||id)}:{})}))]));
     const example={format:'TrainingLogPlan',version:1,id:'2027-W01-r1',name:'Wochenplan',from:'2027-01-04',to:'2027-01-10',exercises:[{id:'beispiel-uebung',name:'Übungsname'}],units:M.UNITS.map((name,i)=>({name,hint:'',items:i===0?[{exercise:'beispiel-uebung',basis:'total',rest:'2–3 min',hint:'',sets:[{weight:'35–37,5',reps:'8–12',rir:'2–3'}]}]:[]}))};
-    return 'Erstelle mir ab jetzt pro Woche ausschließlich eine herunterladbare JSON-Trainingsplandatei nach diesem Format (keine PDF, kein vollständiges Backup). Fülle alle sechs Einheiten mit den besprochenen Übungen und jeweils EINEM Objekt pro geplantem Satz. Leere Listen nur bei tatsächlich nicht geplanten Einheiten. Keine tatsächlichen Leistungen in den Plan schreiben. Verwende eindeutige neue Plan-ID je Revision, lokale ISO-Daten, Gewicht als Zahl oder Bereich, Wdh. und RIR als Text (z. B. 2–3 oder 3+), fehlende Gewichtsempfehlung null. Gewichtsbezugsarten: '+Object.entries(M.TYPES).map(([k,v])=>k+'='+v).join('; ')+'. Verwende existierende Übungs- und Geräte-IDs unverändert, auch bei Namensänderungen. Bei neuen Übungen ergänze exercises mit id und name; Geräte und Standorte nur bei eindeutig bestätigten Zuordnungen. Optionale Felder je Übung: label, deviceLabel (geplante Gerätebezeichnung), device (Geräte-ID), location (Standort-ID). Bei unbekanntem Gerät device weglassen; keine Geräte oder Gewichtsbezüge erfinden. Neue Geräte: devices=[{id,name,location,basis,exercises:[Übungs-ID],manufacturer,model,note}], neue Standorte: locations=[{id,name,chain}]. Optionale Einheitshinweise in hint, Satzpausen in rest. Die Werte im Beispiel sind rein fiktiv, NICHT übernehmen.\n\nBeispielformat:\n'+JSON.stringify(example,null,2)+'\n\nMeine vorhandenen IDs (verwende diese):\n'+JSON.stringify(catalog,null,2);
+    return 'Erstelle mir ab jetzt pro Woche ausschließlich eine herunterladbare JSON-Trainingsplandatei nach diesem Format (keine PDF, kein vollständiges Backup). Fülle alle sechs Einheiten mit den besprochenen Übungen und jeweils EINEM Objekt pro geplantem Satz. Leere Listen nur bei tatsächlich nicht geplanten Einheiten. Keine tatsächlichen Leistungen in den Plan schreiben. Verwende eindeutige neue Plan-ID je Revision, lokale ISO-Daten, Gewicht als Zahl oder Bereich, Wdh. und RIR als Text (z. B. 2–3 oder 3+), fehlende Gewichtsempfehlung null. Gewichtsbezugsarten: '+Object.entries(M.TYPES).map(([k,v])=>k+'='+v).join('; ')+'. Verwende existierende Übungs- und Geräte-IDs unverändert, auch bei Namensänderungen. Bei neuen Übungen ergänze exercises mit id und name; Geräte und Standorte nur bei eindeutig bestätigten Zuordnungen. Optionale Felder je Übung: label, deviceLabel (geplante Gerätebezeichnung), device (Geräte-ID), location (Standort-ID). Bei unbekanntem Gerät device weglassen; keine Geräte oder Gewichtsbezüge erfinden. Coach-Ziele für vergleichbare Geräte gelten als Orientierung; tatsächliche Leistungen der Standorte getrennt halten. Neue Geräte: devices=[{id,name,location,basis,exercises:[Übungs-ID],manufacturer,model,note}], neue Standorte: locations=[{id,name,chain}]. Optionale Einheitshinweise in hint, Satzpausen in rest. Die Werte im Beispiel sind rein fiktiv, NICHT übernehmen.\n\nBeispielformat:\n'+JSON.stringify(example,null,2)+'\n\nMeine vorhandenen IDs (verwende diese):\n'+JSON.stringify(catalog,null,2);
 }
