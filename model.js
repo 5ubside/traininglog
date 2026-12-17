@@ -77,7 +77,8 @@ function recentDevice(data,exerciseId,locationId,candidates){
             if(allowed.has(x.deviceId))return allowed.get(x.deviceId);
         }
     }
-    return null;
+    const recent=(data.settings[0]?.references??[]).filter(r=>r.exerciseId===exerciseId&&r.locationId===locationId&&allowed.has(r.deviceId)).sort(newestFirst)[0];
+    return recent?allowed.get(recent.deviceId):null;
 }
 export function preferredDevice(data,exerciseId,locationId,plannedDeviceId=null){
     if(!locationId)return null;
@@ -353,16 +354,64 @@ export function reportIssueGroups(data,from,to) {
     }
     return [...groups.values()].map(g=>({...g,exerciseCount:new Set(g.issues.filter(v=>v.exerciseIndex!=null).map(v=>v.exerciseIndex)).size}));
 }
-export function reference(sessions, current, ex, index) { const currentBasis = ex.sets[index]?.basis ?? ex.basis; if (!ex.deviceId || !ex.locationId || currentBasis === 'unknown')
-    return null; const matches = sessions.filter(s => s.id !== current.id && s.state === 'done' && (s.date < current.date || (s.date === current.date && s.created < current.created))).sort((a, b) => b.date.localeCompare(a.date) || b.created.localeCompare(a.created)); for (const s of matches) {
-    for (const x of s.items) {
-        if (x.exerciseId !== ex.exerciseId || x.deviceId !== ex.deviceId || x.locationId !== ex.locationId || x.skipped)
-            continue;
-        const v = x.sets[index];
-        if (v && (v.basis ?? x.basis) === currentBasis && !v.skipped && [v.weight, v.reps, v.rir].some(n => n != null))
-            return { date: s.date, ...v };
+// Compact historical references retain only actual values, never plan or report records.
+const refKey=r=>JSON.stringify([r.exerciseId,r.deviceId,r.locationId,r.basis,r.setIndex]);
+const newestFirst=(a,b)=>b.date.localeCompare(a.date)||b.created.localeCompare(a.created);
+function* sessionReferences(s){
+    if(s.state!=='done')return;
+    for(const x of s.items){
+        if(x.skipped||!x.deviceId||!x.locationId||x.locationId!==s.locationId)continue;
+        for(const [setIndex,v] of x.sets.entries()){
+            const basis=v.basis??x.basis;
+            if(v.skipped||basis==='unknown'||![v.weight,v.reps,v.rir].some(n=>n!=null))continue;
+            yield {exerciseId:x.exerciseId,deviceId:x.deviceId,locationId:x.locationId,basis,setIndex,sessionId:s.id,date:s.date,created:s.created,weight:v.weight,reps:v.reps,rir:v.rir};
+        }
     }
-} return null; }
+}
+export function reference(sessions,current,ex,index,compact=[]){
+    const basis=ex.sets[index]?.basis??ex.basis;
+    if(!ex.deviceId||!ex.locationId||basis==='unknown')return null;
+    const key=refKey({...ex,basis,setIndex:index});
+    const before=r=>r.date<current.date||r.date===current.date&&r.created<current.created;
+    const cached=compact.find(r=>r.sessionId!==current.id&&before(r)&&refKey(r)===key)??null;
+    const ordered=sessions.filter(s=>s.id!==current.id&&s.state==='done'&&before(s)&&s.locationId===ex.locationId).sort(newestFirst);
+    for(const s of ordered){
+        for(const x of s.items){
+            if(x.skipped||x.exerciseId!==ex.exerciseId||x.deviceId!==ex.deviceId||x.locationId!==ex.locationId)continue;
+            const v=x.sets[index];
+            if(v&&!v.skipped&&(v.basis??x.basis)===basis&&[v.weight,v.reps,v.rir].some(n=>n!=null)){
+                const found={date:s.date,created:s.created,sessionId:s.id,...v};
+                return cached&&newestFirst(cached,found)<0?cached:found;
+            }
+        }
+    }
+    return cached;
+}
+export function retentionPlan(data,date=new Date()){
+    const cutoff=range('last',date)[0],next=clone(data),prefs=next.settings[0];
+    const removed=next.sessions.filter(s=>s.state!=='active'&&s.date<cutoff);
+    const refs=new Map();
+    for(const r of [...(prefs.references??[]),...removed.flatMap(s=>[...sessionReferences(s)])].sort(newestFirst)){
+        if(!refs.has(refKey(r)))refs.set(refKey(r),r);
+    }
+    const keep=new Set([prefs.activePlanId,...next.templates.map(t=>t.weekId)]);
+    next.sessions=next.sessions.filter(s=>s.state==='active'||s.date>=cutoff);
+    for(const s of next.sessions)keep.add(s.planSnapshot.weekId);
+    next.plans=next.plans.filter(p=>!p.id.startsWith('week:')||keep.has(p.id)||p.to>=cutoff);
+    next.weights=next.weights.filter(w=>w.date>=cutoff);
+    next.notes=next.notes.filter(n=>n.date>=cutoff);
+    prefs.retention=true;
+    // Keep only old plan IDs to reject accidental reimport of pruned plans.
+    const retainedPlanIds=new Set(next.plans.map(p=>p.id));
+    prefs.prunedPlanIds=[...new Set([...(prefs.prunedPlanIds??[]),...data.plans.filter(p=>!retainedPlanIds.has(p.id)).map(p=>p.id)])];
+    prefs.references=[...refs.values()];
+    const deletes=['sessions','plans','weights','notes'].flatMap(k=>{
+        const remaining=new Set(next[k].map(r=>r.id));
+        return data[k].filter(r=>!remaining.has(r.id)).map(r=>[k,r.id]);
+    });
+    validateBackup(backup(next));
+    return {next,cutoff,deletes,referenceCount:refs.size};
+}
 const text = v => typeof v === 'string';
 const nonneg = v => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 const optional = (v, fn) => v === null || fn(v);
@@ -488,6 +537,20 @@ export function validateBackup(b) {
     }
     check(new Set(d.notes.map(n => n.date)).size === d.notes.length, 'Doppelte Tagesnotiz');
     check(d.settings.length === 1 && maps.settings.has('prefs') && optional(d.settings[0].lastBackup, text), 'Einstellungen');
+    const prefs=d.settings[0];
+    if(prefs.retention!=null)check(typeof prefs.retention==='boolean','Aufbewahrung');
+    if(prefs.prunedPlanIds!=null)check(Array.isArray(prefs.prunedPlanIds)&&prefs.prunedPlanIds.every(v=>text(v)&&v.startsWith('week:'))&&new Set(prefs.prunedPlanIds).size===prefs.prunedPlanIds.length,'Alte Plan-IDs');
+    if(prefs.references!=null){
+        check(Array.isArray(prefs.references),'Vergleichswerte');
+        const keys=new Set();
+        for(const r of prefs.references){
+            check(r&&text(r.sessionId)&&r.sessionId&&validDate(r.date)&&text(r.created)&&Number.isFinite(Date.parse(r.created))&&int(r.setIndex),'Vergleichsdatensatz');
+            rel('exercises',r.exerciseId);rel('devices',r.deviceId);rel('locations',r.locationId);
+            check(maps.devices.get(r.deviceId).locationId===r.locationId,'Vergleichsstandort');
+            basis(r.basis);check(r.basis!=='unknown'&&optional(r.weight,nonneg)&&optional(r.reps,half)&&optional(r.rir,rirValue)&&[r.weight,r.reps,r.rir].some(n=>n!=null),'Vergleichswerte');
+            const key=refKey(r);check(!keys.has(key),'Doppelter Vergleichswert');keys.add(key);
+        }
+    }
     return Object.fromEntries(STORES.map(k => [k, d[k]]));
 }
 export function noteDates(data) {

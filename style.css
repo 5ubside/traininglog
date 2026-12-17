@@ -47,3 +47,31 @@ button.unit.unit-skipped{border-color:#55565d;background:#19191c}
 .device-confirm-line input[type=checkbox]{width:24px;min-height:24px;flex-shrink:0;accent-color:var(--accent)}
 .device-confirm-line strong{color:var(--text);font-size:15px}
 .device-confirm-line .stack{gap:4px}
+
+/* V1.7: stable touch targets, fold-on-hold drag and compact choices. */
+body:has(input:focus,textarea:focus) nav{display:grid}
+body:has(input:focus,textarea:focus) main{padding-bottom:calc(120px + env(safe-area-inset-bottom))}
+body.keyboard-open nav{visibility:hidden;pointer-events:none}
+.sheet{max-height:min(90dvh,780px);padding-top:0;overscroll-behavior:contain}
+.sheet-header{position:sticky;top:0;background:#19191c;z-index:2;padding:12px 0 8px}
+.sheet-header h2{margin:4px 0 6px;outline:none}
+.sheet-header .sheet-grip{margin-bottom:12px}
+.sheet-content{padding-top:6px;gap:10px}
+.reason-choice:focus:not(:focus-visible){outline:none}
+.reason-choice[aria-pressed=false]:focus{outline-offset:-3px;outline-color:#a1a1aa}
+.reason-choice[aria-pressed=true]{border:2px solid #8fbdff;background:#183353;padding:10px 13px}
+.reason-choice[aria-pressed=true]::after{content:'✓';float:right;color:#a6caff}
+.rir-options{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.rir-option{min-height:56px;font-size:21px;font-variant-numeric:tabular-nums}
+.rir-option.selected{background:#183353;border-color:#8fbdff;color:#b9d6ff}
+.exercise-card{overflow-anchor:none}
+.exercise-card.drag-source{opacity:.68;border:2px solid var(--blue);background:#25354a}
+.exercise-card.drop-target{outline-offset:-2px}
+.drag-handle:active{color:var(--blue)}
+.reason-options{grid-template-columns:repeat(2,minmax(0,1fr))}
+.reason-choice{font-size:13px;min-height:54px;padding:8px 10px;overflow-wrap:anywhere}
+.reason-choice[aria-pressed=true]{padding:7px 9px}
+.numeric input[readonly]{cursor:pointer}
+.drag-hint{font-size:12px;color:var(--muted);margin:8px 2px}
+.sheet-content .reason-error{min-height:18px;margin:0}
+.sheet-content .reason-error:empty{display:block}

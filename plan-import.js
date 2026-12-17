@@ -180,6 +180,7 @@ export function preparePlan(file, original) {
     const name=text(file.name,'Planname',160), units=list(file.units,'Einheiten',6);
     if(units.length!==6 || new Set(units.map(u=>u?.name)).size!==6 || !units.every(u=>M.UNITS.includes(u?.name))) err('Alle sechs Einheiten müssen genau einmal vorhanden sein (auch leere Einheiten sind möglich).');
     const planSource=M.clone(file);delete planSource.initial;
+    if(data.settings[0].prunedPlanIds?.includes(archiveId))err('Dieser alte Plan wurde bereits importiert und im Rahmen der Aufbewahrung bereinigt. Für einen neuen Plan eine neue Plan-ID verwenden.');
     const existingArchive=data.plans.find(p=>p.id===archiveId);
     if (existingArchive) {
         if(!same(existingArchive.source, planSource)) err('Diese Plan-ID existiert bereits mit anderem Inhalt. Verwende eine neue Revisions-ID.');

@@ -40,15 +40,14 @@ function persistMany(entries) { const copies = entries.map(([k, v]) => [k, M.clo
 function persist(k, v) { return persistMany([[k, v]]); }
 function del(k, v) { if (!confirm('Diesen Eintrag wirklich löschen?'))
     return; return action(async () => { await DB.remove(db, k, v.id); data[k] = data[k].filter(r => r.id !== v.id); render(); }); }
-async function action(fn) { if (busy)
-    return; busy = true; try {
+async function action(fn,onError=toast) { if (busy) { onError('Vorgang läuft – bitte kurz warten.'); return; } busy = true; try {
     await queue;
     if (failed.size)
         throw Error('Bitte zuerst den Speicherfehler beheben.');
     await fn();
 }
 catch (e) {
-    toast(e.message);
+    onError(e.message);
 }
 finally {
     busy = false;
@@ -75,10 +74,22 @@ function select(label, value, options, fn, empty = true, emptyLabel = 'Nicht ang
     n.append(el('option', { value: '' }, emptyLabel)); for (const [v, t] of options)
     n.append(el('option', { value: v }, t)); n.value = value ?? ''; return el('label', {}, label, n); }
 function note(label, value, fn, max=null) { return el('label', {}, label, el('textarea', { 'aria-label': label, maxlength:max, placeholder: 'Optional', oninput: e => fn(e.target.value) }, value || '')); }
-let activeDialog=null;
+let activeDialog=null,gestureActive=false,gestureUntil=0;
+document.addEventListener?.('pointerdown',()=>{gestureActive=true;},{capture:true});
+function endGesture(){gestureActive=false;gestureUntil=Date.now()+180;}
+for(const event of ['pointerup','pointercancel','click'])document.addEventListener?.(event,endGesture,{capture:true});
+window.addEventListener?.('blur',endGesture);
+// Hide the fixed tab bar only while the real visual viewport is reduced by the keyboard.
+function keyboardViewport(){
+    const vv=window.visualViewport;
+    document.body.classList.toggle('keyboard-open',!!vv&&window.innerHeight-vv.height>140);
+}
+window.visualViewport?.addEventListener('resize',keyboardViewport);
+
 function modal(titleText, content, configure) {
     if(activeDialog)return;
-    const dialog=el('dialog',{class:'sheet','aria-label':titleText},div('sheet-grip'),el('h2',{},titleText),content);
+    const heading=el('h2',{tabindex:'-1',autofocus:''},titleText);
+    const dialog=el('dialog',{class:'sheet','aria-label':titleText},div('sheet-header',div('sheet-grip'),heading),content);
     const previous=document.activeElement;
     activeDialog=dialog;
     let closed=false;
@@ -87,28 +98,30 @@ function modal(titleText, content, configure) {
         if(dialog.open&&dialog.close)dialog.close();
         dialog.remove();
         if(restore&&previous?.isConnected)previous.focus?.({preventScroll:true});
+        if(!restore&&previous?.isConnected&&document.activeElement===previous)previous.blur?.();
     };
     dialog.addEventListener('cancel',e=>{e.preventDefault();close();});
     dialog.addEventListener('close',()=>close());
     document.body.append(dialog);
     if(dialog.showModal)dialog.showModal();else dialog.setAttribute('open','');
     configure(close,dialog);
+    heading.focus?.({preventScroll:true});dialog.scrollTop=0;
 }
-function reasonFields(){
+function reasonFields(onSelect=()=>{}){
     let reason=null,comment='';
     const choices=div('reason-options');
     const buttons=Object.entries(M.REASONS).map(([v,label])=>{
-        const b=button(label,()=>{reason=v;buttons.forEach(([key,node])=>node.setAttribute('aria-pressed',String(key===v)));},'reason-choice');
+        const b=button(label,()=>{reason=v;buttons.forEach(([key,node])=>node.setAttribute('aria-pressed',String(key===v)));onSelect();},'reason-choice');
         b.setAttribute('aria-pressed','false');return [v,b];
     });
     choices.append(...buttons.map(x=>x[1]));
     return {nodes:[p('Grund auswählen (erforderlich)'),choices,note('Weitere Anmerkung', '', v=>comment=v)],get(){
-        if(!reason){toast('Bitte zuerst einen Grund auswählen.');return null;}
+        if(!reason)return null;
         return {reason,note:comment};
     }};
 }
 function askReason(titleText,description,onApply,{extra=[],applyText='Übernehmen',makeOptions=()=>({})}={}){
-    const reason=reasonFields(),error=el('p',{class:'error','aria-live':'polite'});
+    const error=el('p',{class:'error reason-error','aria-live':'polite'}),reason=reasonFields(()=>{error.textContent='';});
     const content=div('sheet-content',p(description),extra,...reason.nodes,error);
     modal(titleText,content,close=>{
         content.append(button(applyText,()=>{
@@ -148,6 +161,17 @@ function openNumberWheel(kind,actual,suggestion,onApply,onManual) {
         a.init();b.init();
         content.append(button('Wert übernehmen',()=>{const v=a.read()+b.read()/parts.scale;close(false);onApply(v);},'primary full'),
             button('Mit Tastatur eingeben',()=>{close(false);onManual();},'full'),button('Abbrechen',()=>close(),'full subtle'));
+    });
+}
+function openRirPicker(actual,onApply,onManual){
+    const choices=['0','1','2','3','0–1','1–2','2–3','3+'];
+    const content=div('sheet-content',p('Tatsächliche Wiederholungen in Reserve auswählen.'),div('rir-options',
+        ...choices.map(v=>button(v,()=>{closePicker(false);onApply(v);},'rir-option'+(actual!=null&&M.fmt(actual)===v?' selected':'')))));
+    let closePicker;
+    modal('RIR eingeben',content,close=>{
+        closePicker=close;
+        content.append(button('Mit Tastatur eingeben',()=>{close(false);onManual();},'full'),
+            button('Eintrag leeren',()=>{close(false);onApply(null);},'full subtle'),button('Abbrechen',()=>close(),'full subtle'));
     });
 }
 const displayDate = s => M.dateDE(s);
@@ -332,6 +356,24 @@ else
         s.weight = r.value;
         patch();
     } }, { numeric: true, mode: 'text', parser: M.parseTargetWeight, placeholder: '40–45', errorText: 'Zahl oder aufsteigender Bereich' }), input('Ziel Wdh.', s.reps, v => { s.reps = v; patch(); }, { placeholder: '8–12' }), input('Ziel RIR', s.rir, v => { s.rir = v; patch(); }, { placeholder: '0–2 / 3+' })))), button('+ Plansatz', () => { x.sets.push({ ...M.clone(x.sets.at(-1) || M.target()), id: M.id() }); patch(); render(); }, 'full'))), card(h('Übung hinzufügen'), select('Vorhandene Übung', null, byName('exercises'), v => existing = v), input('Oder neue Übung', '', v => newName = v), button('Übung hinzufügen', add, 'primary full'))]; }
+function deleteTraining(s){
+    const error=el('p',{class:'error','aria-live':'polite'});
+    const content=div('sheet-content',p(s.name+' · '+displayDate(s.date)),p('Dieses Training einschließlich seiner Sätze und Notizen endgültig löschen?'),error);
+    modal('Training löschen?',content,close=>{
+        const cancel=button('Abbrechen',()=>close(),'full subtle');
+        const confirmDelete=button('Endgültig löschen',async()=>{
+            if(confirmDelete.disabled)return;
+            confirmDelete.disabled=true;cancel.disabled=true;error.textContent='';
+            await action(async()=>{
+                await DB.remove(db,'sessions',s.id);
+                data.sessions=data.sessions.filter(v=>v.id!==s.id);
+                sessionId=null;close(false);render();toast('Training gelöscht.');
+            },message=>{error.textContent=message;});
+            confirmDelete.disabled=false;cancel.disabled=false;
+        },'danger full');
+        content.append(confirmDelete,cancel);
+    });
+}
 function skippedView(s){
     let resumeLocation=s.locationId??defaultLocation();
     const patch=()=>{s.updated=M.now();persist('sessions',s);};
@@ -346,7 +388,7 @@ function skippedView(s){
             // The chosen omission date and original plan stay unchanged.
             await DB.resumeSkipped(db,next);data.sessions[data.sessions.findIndex(v=>v.id===s.id)]=next;openSession(next);
         }),'primary full'),
-        button('Training löschen',()=>action(async()=>{if(!confirm('Training endgültig löschen?'))return;await DB.remove(db,'sessions',s.id);data.sessions=data.sessions.filter(v=>v.id!==s.id);sessionId=null;render();}),'danger full subtle')];
+        button('Training löschen',()=>deleteTraining(s),'danger full subtle')];
 }
 function sessionView(s) {
     if(s.state==='skipped')return skippedView(s);
@@ -370,16 +412,20 @@ function sessionView(s) {
         detailsNodes.forEach(({node},j)=>{node.open=j===i;});
         if(i>=0){s.cursor=i;patch();if(scroll)detailsNodes[i].node.querySelector('summary').scrollIntoView({block:'start'});}
     };
+    const finishTimers=new Map();
     const finishExercise=async(i)=>{
         // Never collapse while entering a number/range; only on leaving the input.
-        const n=detailsNodes[i];if(activeDialog||!n||!n.pendingComplete||!n.node.open||s.state!=='active'||!M.resolvedExercise(s.items[i]))return;
-        if(n.node.contains(document.activeElement)&&document.activeElement?.matches('input,textarea,select'))return;
+        const n=detailsNodes[i];if(activeDialog||!n||!n.node.isConnected||!n.pendingComplete||!n.node.open||s.state!=='active'||!M.resolvedExercise(s.items[i]))return;
+        if(gestureActive||Date.now()<gestureUntil){scheduleFinish(i,200);return;}
+        if(n.node.contains(document.activeElement)&&!document.activeElement?.readOnly&&document.activeElement?.matches('input,textarea,select'))return;
         await queue;
-        if(failed.size||!n.node.isConnected||!n.node.open||!M.resolvedExercise(s.items[i]))return;
-        if(n.node.contains(document.activeElement)&&document.activeElement?.matches('input,textarea,select'))return;
+        if(failed.size||activeDialog||!n.node.isConnected||!n.node.open||!M.resolvedExercise(s.items[i]))return;
+        if(gestureActive||Date.now()<gestureUntil){scheduleFinish(i,200);return;}
+        if(n.node.contains(document.activeElement)&&!document.activeElement?.readOnly&&document.activeElement?.matches('input,textarea,select'))return;
         n.pendingComplete=false;
         setOpen(nextIndex(i),true);
     };
+    function scheduleFinish(i,delay=0){clearTimeout(finishTimers.get(i));finishTimers.set(i,setTimeout(()=>{finishTimers.delete(i);finishExercise(i);},delay));}
     const rebuild=(i)=>{if(i!=null){s.cursor=i;if(s.state==='done'||(readyStates[i] && M.resolvedExercise(s.items[i])))openOverride=i;}patch();render();};
     const readyStates=s.items.map(M.resolvedExercise);
     const setLocation=v=>{
@@ -431,41 +477,59 @@ function sessionView(s) {
         askReason('Reihenfolge ändern',s.items[from].name+(to==null?' verschieben':' · Position '+(from+1)+' → '+(to+1)),apply,{extra});
     }
     function dragHandle(index){
-        let timer=null,held=false,target=index,pointer=null,lastY=0,suppressClick=false,frame=0;
-        const grip=el('button',{type:'button',class:'drag-handle','aria-label':'Übung verschieben',title:'Gedrückt halten und ziehen oder antippen'},'⠿');
+        let timer=null,held=false,target=index,pointer=null,lastY=0,lastX=0,startY=0,startX=0,frame=0,moved=false,offset=0;
+        const grip=el('button',{type:'button',class:'drag-handle','aria-label':'Gedrückt halten und Übung verschieben',title:'Gedrückt halten und ziehen'},'⠿');
         function mark(){
-            detailsNodes.forEach(({node},j)=>{node.classList.toggle('drop-target',j===target&&j!==index);node.classList.toggle('drag-source',j===index&&held);});
+            detailsNodes.forEach(({node},j)=>{node.classList.toggle('drop-target',held&&moved&&j===target&&j!==index);node.classList.toggle('drag-source',j===index&&held);});
         }
+        const center=j=>{const r=detailsNodes[j].node.querySelector('summary').getBoundingClientRect();return r.top+r.height/2;};
         function locate(y){
-            const centers=detailsNodes.map(({node})=>{const r=node.querySelector('summary').getBoundingClientRect();return r.top+r.height/2;});
-            let nearest=index;for(let j=0;j<centers.length;j++)if(Math.abs(centers[j]-y)<Math.abs(centers[nearest]-y))nearest=j;
+            if(!moved)return;
+            let nearest=index;for(let j=0;j<detailsNodes.length;j++)if(Math.abs(center(j)-y)<Math.abs(center(nearest)-y))nearest=j;
             target=nearest;mark();
         }
         function scrollLoop(){
             if(!held)return;
-            const dy=lastY<80?-10:lastY>window.innerHeight-110?10:0;
-            if(dy){window.scrollBy(0,dy);locate(lastY);}
+            const dy=moved?(lastY<80?-10:lastY>window.innerHeight-110?10:0):0;
+            if(dy){window.scrollBy(0,dy);locate(lastY+offset);}
             frame=requestAnimationFrame(scrollLoop);
         }
         function clear(){
-            clearTimeout(timer);timer=null;if(frame)cancelAnimationFrame(frame);frame=0;held=false;pointer=null;mark();
+            clearTimeout(timer);timer=null;if(frame)cancelAnimationFrame(frame);frame=0;
+            held=false;pointer=null;moved=false;target=index;mark();
         }
         grip.addEventListener('pointerdown',e=>{
-            if(e.button!=null&&e.button!==0)return;
-            e.stopPropagation();pointer=e.pointerId;lastY=e.clientY;target=index;suppressClick=false;
+            if(pointer!=null||e.button!=null&&e.button!==0)return;
+            e.stopPropagation();pointer=e.pointerId;startY=lastY=e.clientY;startX=lastX=e.clientX??0;target=index;moved=false;
             grip.setPointerCapture?.(e.pointerId);
-            timer=setTimeout(()=>{if(pointer==null)return;held=true;mark();frame=requestAnimationFrame(scrollLoop);},180);
+            timer=setTimeout(()=>{
+                if(pointer==null||activeDialog||!grip.isConnected)return;
+                held=true;
+                const before=center(index);
+                // Fold every card before measuring drop targets; never change the plan on hold alone.
+                setOpen(-1);
+                const shift=center(index)-before;
+                if(Math.abs(shift)>1)window.scrollBy(0,shift);
+                offset=Math.max(-20,Math.min(20,center(index)-lastY));mark();
+                frame=requestAnimationFrame(scrollLoop);
+            },400);
         });
-        grip.addEventListener('pointermove',e=>{if(pointer!==e.pointerId)return;lastY=e.clientY;if(held){e.preventDefault();locate(lastY);}});
+        grip.addEventListener('pointermove',e=>{
+            if(pointer!==e.pointerId)return;lastY=e.clientY;lastX=e.clientX??startX;
+            if(!held){if(Math.hypot(lastY-startY,lastX-startX)>12)clear();return;}
+            if(Math.abs(lastY-startY)>12)moved=true;
+            e.preventDefault();locate(lastY+offset);
+        });
         grip.addEventListener('pointerup',e=>{
-            if(pointer!==e.pointerId)return;
-            e.stopPropagation();const wasHeld=held,destination=target;clear();
-            if(wasHeld){suppressClick=true;e.preventDefault();if(destination!==index)requestMove(index,destination);}
+            if(pointer!==e.pointerId)return;e.stopPropagation();
+            const wasHeld=held,didMove=moved,destination=target;clear();
+            if(wasHeld){e.preventDefault();if(didMove&&destination!==index)requestMove(index,destination);}
         });
         grip.addEventListener('pointercancel',clear);
         grip.addEventListener('lostpointercapture',()=>{if(pointer!=null)clear();});
         grip.addEventListener('contextmenu',e=>e.preventDefault());
-        grip.addEventListener('click',e=>{e.preventDefault();e.stopPropagation?.();if(suppressClick){suppressClick=false;return;}requestMove(index);});
+        // Ordinary taps on the grip are intentionally inert; never toggle the accordion.
+        grip.addEventListener('click',e=>{e.preventDefault();e.stopPropagation?.();});
         return grip;
     }
     const exercises=s.items.map((x,i)=>{
@@ -513,7 +577,7 @@ function sessionView(s) {
         function requestReplacement(){
             if(M.hasWork(x)&&!M.pendingSets(x).length){toast('Alle Sätze sind bearbeitet. Für eine weitere Übung bitte erst einen Zusatzsatz hinzufügen.');return;}
             let chosen=null,newName='';
-            const reason=reasonFields(),error=el('p',{class:'error','aria-live':'polite'});
+            const error=el('p',{class:'error reason-error','aria-live':'polite'}),reason=reasonFields(()=>{error.textContent='';});
             const content=div('sheet-content',p('Ersatz für '+x.name+'. Beim Austausch bleiben bereits eingetragene Sätze und der ursprüngliche Plan erhalten.'),
                 select('Vorhandene Übung',null,data.exercises.filter(e=>e.id!==x.exerciseId).map(e=>[e.id,e.name]),v=>chosen=v),
                 input('Oder neue Übung','',v=>newName=v,{placeholder:'Übungsname'}),...reason.nodes,error);
@@ -553,7 +617,7 @@ function sessionView(s) {
                     requestDevice(d,true);
                 },'full')),
             button('Übung austauschen',requestReplacement,'full subtle'));
-        const goalText=t=>M.fmt(t.weight)+(t.weight!=null?' kg':'')+' · '+(t.reps||'–')+' Wdh. · '+(t.rir||'–')+' RIR';
+        const goalText=t=>M.fmt(t.weight)+(t.weight!=null?' kg':'')+' · '+(t.reps==null||t.reps===''?'–':t.reps)+' Wdh. · '+(t.rir==null||t.rir===''?'–':t.rir)+' RIR';
         const common=x.sets.length&&x.sets.every(v=>['weight','reps','rir'].every(k=>v.target[k]===x.sets[0].target[k]));
         const planned=M.planItem(s,x), scope=M.targetScope(s,x,x.basis,data.devices), replaced=scope==='replacement';
         const applicable=M.targetApplies(s,x,x.basis,data.devices);
@@ -567,7 +631,7 @@ function sessionView(s) {
                 scope==='equivalent'?p('Gewicht als Orientierung; Gerätehistorie bleibt getrennt.','hint'):null):null,
             x.hint?p(x.hint,'hint'):null);
         x.sets.forEach((v,j)=>{
-            const ref=M.reference(data.sessions,s,x,j), stat=el('span',{class:'set-status'},M.status(v,v.basis));
+            const ref=M.reference(data.sessions,s,x,j,data.settings[0].references??[]), stat=el('span',{class:'set-status'},M.status(v,v.basis));
             const section=div('set-row');section.dataset.set=j;
             function change(k,raw,r){
                 const was=M.resolvedExercise(x);
@@ -579,15 +643,28 @@ function sessionView(s) {
                 const label=input(['kg','Wdh.','RIR'][index],v.raw[k]??(v[k]==null?'':M.fmt(v[k])),(raw,r)=>change(k,raw,r),
                     {numeric:true,parser:raw=>M.parseActual(k,raw),legacyPending:M.legacyUnrecorded(k,v.raw[k]??'',v[k]),mode:k==='rir'?'text':'decimal',placeholder:'–',errorText:k==='reps'?'Ganze oder halbe Wdh.':k==='rir'?'Zahl, Bereich oder 3+':'Ungültiges Gewicht'});
                 const n=label.querySelector('input');n.dataset.field=k;if(k==='rir'){n.setAttribute('title','0, 1–2 oder 3+ möglich');}n.setAttribute('enterkeyhint',k==='rir'?'done':'next');
-                n.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();const next=numeric.querySelectorAll('input')[index+1];if(next)next.focus();else n.blur();}});
-                n.addEventListener('blur',()=>setTimeout(()=>finishExercise(i),0));
+                n.addEventListener('keydown',e=>{if(e.key==='Enter'){if(k==='rir'&&n.readOnly)return;e.preventDefault();const next=numeric.querySelectorAll('input')[index+1];if(next)next.focus();else n.blur();}});
+                n.addEventListener('blur',()=>scheduleFinish(i));
                 if(k==='weight'&&v.basis==='none'){n.disabled=true;n.placeholder='–';}
-                if(k==='rir'||k==='weight'&&v.basis==='none')return div('numeric-field',label);
+                if(k==='rir'){
+                    const apply=value=>{
+                        const raw=value==null?'':M.fmt(value);n.value=raw;n.setAttribute('aria-invalid','false');label.querySelector('.error').textContent='';
+                        change(k,raw,M.parseActual(k,raw));scheduleFinish(i);
+                    };
+                    const pick=()=>openRirPicker(v.rir,apply,()=>{n.readOnly=false;n.setAttribute('inputmode','text');n.focus();});
+                    n.readOnly=true;n.setAttribute('inputmode','none');
+                    n.addEventListener('click',()=>{if(n.readOnly)pick();});
+                    n.addEventListener('blur',()=>{n.readOnly=true;n.setAttribute('inputmode','none');});
+                    n.addEventListener('keydown',e=>{if(n.readOnly&&e.key==='Enter'){e.preventDefault();pick();}});
+                    const quick=button('Auswahl',pick,'wheel-trigger');quick.setAttribute('aria-label','RIR schnell auswählen');
+                    return div('numeric-field',label,quick);
+                }
+                if(k==='weight'&&v.basis==='none')return div('numeric-field',label);
                 const wheel=button('Zahlenrad',()=>{
                     const suggestion=M.wheelSuggestion(s,x,j,k,ref,data.devices);
                     openNumberWheel(k,v[k],suggestion,value=>{
                         const raw=M.fmt(value);n.value=raw;n.setAttribute('aria-invalid','false');label.querySelector('.error').textContent='';
-                        change(k,raw,M.parseActual(k,raw));setTimeout(()=>finishExercise(i),0);
+                        change(k,raw,M.parseActual(k,raw));scheduleFinish(i);
                     },()=>n.focus());
                 },'wheel-trigger');
                 wheel.setAttribute('aria-label',k==='weight'?'Gewicht mit Zahlenrad eingeben':'Wiederholungen mit Zahlenrad eingeben');
@@ -600,7 +677,7 @@ function sessionView(s) {
                     const field=numeric.querySelector('[data-field="weight"]');
                     const raw=M.fmt(previous.weight);field.value=raw;change('weight',raw,M.parseActual('weight',raw));field.setAttribute('aria-invalid','false');
                     field.parentElement?.querySelector('.error')?.replaceChildren();
-                    setTimeout(()=>finishExercise(i),0);
+                    scheduleFinish(i);
                 },'quick-weight');
                 weightCopyButtons.push({button:quick,x,j});
             }
@@ -633,17 +710,18 @@ function sessionView(s) {
         div('session-progress',div('row between',exerciseProgress,setProgress),div('bar',progress)),
         card(locationBox,s.planSnapshot.hint?el('details',{},el('summary',{},'Hinweise des Coaches'),p(s.planSnapshot.hint,'hint')):null),
         suggestions.length?card(div('row between',h('Gerätezuordnung'),el('span',{class:'tag'},suggestions.length+' offen')),p('Für bereits erfasste Sätze gibt es eindeutige Vorschläge.'),button('Geräte gemeinsam bestätigen',reviewDevices,'full')):null,
+        s.items.length>1?p('Reihenfolge: Griff gedrückt halten und ziehen.','drag-hint'):null,
         ...exercises,s.deviations?.length?card(el('details',{},el('summary',{},'Planabweichungen · '+s.deviations.length),...s.deviations.map(v=>div('line-lite',el('strong',{},v.from+' → '+v.to),p(M.REASONS[v.reason]+(v.note?' · '+v.note:'')))))):null,card(el('details',{},el('summary',{},s.note?'Trainingsnotiz · vorhanden':'Trainingsnotiz'),note('Notiz',s.note,v=>{s.note=v;patch();})),finish,
             s.state==='active'&&!M.hasSessionInput(s)?button('Training auslassen',()=>skipDialog(s),'full subtle'):null,
-            button('Training löschen',()=>action(async()=>{if(!confirm('Training endgültig löschen?'))return;await DB.remove(db,'sessions',s.id);data.sessions=data.sessions.filter(v=>v.id!==s.id);sessionId=null;render();}),'danger full subtle'))];
+            button('Training löschen',()=>deleteTraining(s),'danger full subtle'))];
 }
-function history() { const sessions = data.sessions.filter(s => (!filters.unit || s.templateId === filters.unit) && ((!filters.exercise && !filters.device && !filters.location) || s.items.some(x => (!filters.exercise || x.exerciseId === filters.exercise) && (!filters.device || x.deviceId === filters.device) && (!filters.location || x.locationId === filters.location)) || (!filters.exercise && !filters.device && s.locationId === filters.location))).sort((a, b) => b.date.localeCompare(a.date) || b.created.localeCompare(a.created)); const f = (label, k, options) => select(label, filters[k], options, v => { filters[k] = v; render(); }, true, 'Alle'); return [...title('Verlauf', 'Historische Sätze und Korrekturen.'), card(f('Trainingseinheit', 'unit', byName('templates')), f('Übung', 'exercise', byName('exercises')), f('Standort', 'location', byName('locations')), f('Gerät', 'device', data.devices.map(d => [d.id, d.name + ' · ' + locName(d.locationId)]))), ...sessions.map(s => card(div('row between', h(s.name), el('span', { class: 'tag' }, M.sessionLabel(s))), p(`${displayDate(s.date)} · ${s.locationName || 'Standort nicht angegeben'}`), ...(s.state==='skipped'?[]:s.items).filter(x => (!filters.exercise || x.exerciseId === filters.exercise) && (!filters.device || x.deviceId === filters.device) && (!filters.location || x.locationId === filters.location)).map(x => div('line', el('strong', {}, x.name + (x.skipped ? ' (übersprungen)' : '')), p(`${x.deviceName || 'Gerät nicht angegeben'} · ${x.locationName || 'Standort nicht angegeben'} · ${M.TYPES[x.basis]}`), ...x.sets.map((v, i) => p(`Satz ${i + 1}: ${v.weight == null && v.basis === 'none' ? 'Nicht zutreffend' : M.fmt(v.weight) + (v.weight != null ? ' kg' : '')} | ${M.fmt(v.reps)} Wdh. | ${M.fmt(v.rir)} RIR · ${M.status(v, v.basis)} · ${M.TYPES[v.basis]}`)), x.note ? p('Notiz: ' + x.note) : null)), s.skipNote?p('Bemerkung: '+s.skipNote):null,s.note ? p('Trainingsnotiz: ' + s.note) : null, button('Training bearbeiten', () => openSession(s), 'full'))), !sessions.length ? p('Keine passenden Trainingseinheiten.') : null, card(h('Morgengewichte und Tagesnotizen'), ...([...new Set([...data.weights, ...data.notes].map(x => x.date))].sort().reverse().map(d => div('line', el('strong', {}, displayDate(d)), ...data.weights.filter(w => w.date === d).map(w => p(`${M.fmt(w.weight)} kg · ${w.scaleName || 'Nicht angegeben'}${w.note ? ' · ' + w.note : ''}`)), p(data.notes.find(n => n.date === d)?.text || ''), row(button('Tag bearbeiten', () => { selectedDay = d; changeTab('Training'); }), button('Notizen öffnen', () => { selectedDay = d; changeTab('Zusatzinformationen'); }))))))]; }
+function history() { const sessions = data.sessions.filter(s => (!filters.unit || s.templateId === filters.unit) && ((!filters.exercise && !filters.device && !filters.location) || s.items.some(x => (!filters.exercise || x.exerciseId === filters.exercise) && (!filters.device || x.deviceId === filters.device) && (!filters.location || x.locationId === filters.location)) || (!filters.exercise && !filters.device && s.locationId === filters.location))).sort((a, b) => b.date.localeCompare(a.date) || b.created.localeCompare(a.created)); const f = (label, k, options) => select(label, filters[k], options, v => { filters[k] = v; render(); }, true, 'Alle'); return [...title('Verlauf', data.settings[0].retention?'Aktuelle und vorige Kalenderwoche · aktive Entwürfe bleiben erhalten.':'Historische Sätze und Korrekturen.'), card(f('Trainingseinheit', 'unit', byName('templates')), f('Übung', 'exercise', byName('exercises')), f('Standort', 'location', byName('locations')), f('Gerät', 'device', data.devices.map(d => [d.id, d.name + ' · ' + locName(d.locationId)]))), ...sessions.map(s => card(div('row between', h(s.name), el('span', { class: 'tag' }, M.sessionLabel(s))), p(`${displayDate(s.date)} · ${s.locationName || 'Standort nicht angegeben'}`), ...(s.state==='skipped'?[]:s.items).filter(x => (!filters.exercise || x.exerciseId === filters.exercise) && (!filters.device || x.deviceId === filters.device) && (!filters.location || x.locationId === filters.location)).map(x => div('line', el('strong', {}, x.name + (x.skipped ? ' (übersprungen)' : '')), p(`${x.deviceName || 'Gerät nicht angegeben'} · ${x.locationName || 'Standort nicht angegeben'} · ${M.TYPES[x.basis]}`), ...x.sets.map((v, i) => p(`Satz ${i + 1}: ${v.weight == null && v.basis === 'none' ? 'Nicht zutreffend' : M.fmt(v.weight) + (v.weight != null ? ' kg' : '')} | ${M.fmt(v.reps)} Wdh. | ${M.fmt(v.rir)} RIR · ${M.status(v, v.basis)} · ${M.TYPES[v.basis]}`)), x.note ? p('Notiz: ' + x.note) : null)), s.skipNote?p('Bemerkung: '+s.skipNote):null,s.note ? p('Trainingsnotiz: ' + s.note) : null, button('Training bearbeiten', () => openSession(s), 'full'))), !sessions.length ? p('Keine passenden Trainingseinheiten.') : null, card(h('Morgengewichte und Tagesnotizen'), ...([...new Set([...data.weights, ...data.notes].map(x => x.date))].sort().reverse().map(d => div('line', el('strong', {}, displayDate(d)), ...data.weights.filter(w => w.date === d).map(w => p(`${M.fmt(w.weight)} kg · ${w.scaleName || 'Nicht angegeben'}${w.note ? ' · ' + w.note : ''}`)), p(data.notes.find(n => n.date === d)?.text || ''), row(button('Tag bearbeiten', () => { selectedDay = d; changeTab('Training'); }), button('Notizen öffnen', () => { selectedDay = d; changeTab('Zusatzinformationen'); }))))))]; }
 function reports() {
     const result=M.report(data,...period),allGroups=M.reportIssueGroups(data,...period),groups=allGroups.filter(g=>!reviewedSessions.has(g.sessionId));
     const preview=el('textarea',{class:'report',readonly:'','aria-label':'Berichtsvorschau'},result);
     const copy=async()=>{if(failed.size||pending){toast('Bitte warte auf die erfolgreiche Speicherung.');return;}try{await navigator.clipboard.writeText(result);toast('Wochenbericht kopiert.');}catch{preview.focus();preview.select();toast('Bitte markierten Text manuell kopieren.');}};
     const check=()=>{if(failed.size||pending){toast('Bitte warte auf die erfolgreiche Speicherung.');return;}if(groups.length){reportReview=true;render();document.querySelector('#review')?.scrollIntoView({block:'start'});}else copy();};
-    return [...title('Bericht','Dein Trainingsprotokoll für den Coach.'),card(div('grid',...['current','last','seven'].map((k,i)=>button(['Aktuelle Woche','Letzte Woche','Letzte 7 Tage'][i],()=>{period=M.range(k);reviewedSessions.clear();reportReview=false;render();})),button('Individueller Zeitraum',()=>$('#report-from').focus())),
+    return [...title('Bericht','Dein Trainingsprotokoll für den Coach.'),data.settings[0].retention&&period[0]&&period[0]<M.range('last')[0]?p('Der gewählte Zeitraum enthält ältere Tage. Durch die Aufbewahrung können deren vollständige Einträge bereits entfernt sein.','warning'):null,card(div('grid',...['current','last','seven'].map((k,i)=>button(['Aktuelle Woche','Letzte Woche','Letzte 7 Tage'][i],()=>{period=M.range(k);reviewedSessions.clear();reportReview=false;render();})),button('Individueller Zeitraum',()=>$('#report-from').focus())),
         div('grid',el('label',{},'Von',el('input',{id:'report-from',type:'date',value:period[0],onchange:e=>{period[0]=e.target.value;reviewedSessions.clear();reportReview=false;render();}})),el('label',{},'Bis',el('input',{type:'date',value:period[1],onchange:e=>{period[1]=e.target.value;reviewedSessions.clear();reportReview=false;render();}})))),
         reportReview&&allGroups.length?el('section',{id:'review',class:'card review'},h('Vor dem Kopieren prüfen'),p(groups.length?groups.length+' '+(groups.length===1?'Trainingseinheit':'Trainingseinheiten')+' mit offenen Angaben. Ausgelassene Trainings und fehlende Morgengewichte werden nicht beanstandet.':'Alle Hinweise übersprungen. Der Bericht enthält weiterhin alle tatsächlichen und fehlenden Werte.','warning'),
             ...groups.map(g=>el('details',{class:'review-group'},el('summary',{},div('review-heading',el('strong',{},g.unit),el('small',{},M.dateDE(g.date)+' · '+(g.exerciseCount?g.exerciseCount+' '+(g.exerciseCount===1?'Übung':'Übungen')+' mit offenen Angaben': 'Trainingsdetails prüfen'))),el('span',{class:'chevron','aria-hidden':'true'},'⌄')),
@@ -653,19 +731,49 @@ function reports() {
             button('Wochenbericht kopieren',check,'primary full',!period[0]||!period[1]||period[0]>period[1]),preview,
             button('Text markieren',()=>{preview.focus();preview.select();},'full'))];
 }
+async function runRetention({enable=false,disable=false,refresh=true}={}){
+    if(!data||(!enable&&!disable&&!data.settings[0].retention))return;
+    if(disable){
+        const prefs={...data.settings[0],retention:false};
+        await DB.putMany(db,[['settings',prefs]]);data.settings[0]=prefs;
+        if(refresh)render();return;
+    }
+    const plan=M.retentionPlan(data);
+    if(!enable&&!plan.deletes.length)return;
+    // No edits can enter the model between the validated snapshot and commit.
+    const nav=$('#nav');main.inert=true;nav.inert=true;
+    try{await DB.retain(db,plan);data=plan.next;}
+    finally{main.inert=false;nav.inert=false;}
+    if(sessionId&&!lookup('sessions',sessionId))sessionId=null;
+    if(refresh)render();
+    if(enable||plan.deletes.length)toast('Aufbewahrung aktualisiert · Vergleichswerte bleiben erhalten.');
+}
+function retentionCard(prefs){
+    let plan;try{plan=M.retentionPlan(data);}catch(e){return card(h('Aufbewahrung'),p('Bereinigung nicht verfügbar: '+e.message,'error'));}
+    const counts=k=>plan.deletes.filter(([key])=>key===k).length;
+    return card(h('Aufbewahrung'),
+        p(prefs.retention?'Aktiv · aktuelle und vorige Kalenderwoche':'Optional · nur zwei Kalenderwochen behalten'),
+        p('Ältere abgeschlossene und ausgelassene Trainings, Morgengewichte, Tagesnotizen und nicht mehr benötigte Wochenpläne werden beim Öffnen der App entfernt. Aktive Trainings, Stammdaten und der aktuelle Plan bleiben erhalten. Die letzten vergleichbaren Satzwerte bleiben separat gespeichert.'),
+        p((prefs.retention?'Vollständige Daten ab ':'Bei Aktivierung Daten behalten ab ')+displayDate(plan.cutoff)+' · '+(prefs.references?.length??0)+' kompakte Vergleichswerte gespeichert.'),
+        prefs.retention?button('Automatische Bereinigung ausschalten',()=>action(()=>runRetention({disable:true})),'full'):
+            button('Zwei-Wochen-Historie aktivieren',()=>{
+                const content=div('sheet-content',p('Jetzt würden '+counts('sessions')+' Trainings, '+counts('weights')+' Gewichtseinträge, '+counts('notes')+' Tagesnotizen und '+counts('plans')+' alte Planarchive entfernt.'),p('Bitte vorher ein vollständiges Backup exportieren. Gelöschte Details sind nur mit einem älteren Backup wiederherstellbar.'));
+                modal('Aufbewahrung aktivieren?',content,close=>content.append(button('Aktivieren und bereinigen',()=>action(async()=>{await runRetention({enable:true,refresh:false});close(false);render();}),'primary full'),button('Abbrechen',()=>close(),'full subtle')));
+            },'full'));
+}
 function settings() { const master = (k, label, fields) => { const entry = (r, isNew = false) => { const nodes = fields(r, isNew); return div('line', isNew ? el('strong', {}, 'Neu anlegen') : el('strong', { class: 'wrap' }, r.name), ...nodes, button(isNew ? 'Anlegen' : 'Änderungen speichern', () => { if (!r.name.trim()) {
     toast('Bitte einen Namen eingeben.');
     return;
 } if (k === 'devices' && !r.locationId) {
     toast('Bitte Standort auswählen.');
     return;
-} persist(k, r); render(); toast('Eintrag übernommen.'); }, 'full')); }; const fresh = { id: M.id(), name: '', ...(k === 'locations' ? { chain: '' } : k === 'devices' ? { locationId: null, basis: 'machine', manufacturer: '', model: '', note: '', exerciseIds: [] } : {}) }; return card(h(label), ...data[k].map(r => { const edit = M.clone(r); return el('details', {}, el('summary', {}, r.name+(r.archived?' · Archiv':'')), entry(edit)); }), entry(fresh, true)); }; const named = r => input('Name', r.name, v => r.name = v); const prefs = data.settings[0]; return [...title('Einstellungen', 'Version 1.6.1 · Stammdaten und Datensicherung'), card(h('Datenspeicherung'), p(offline ? 'Offline-Paket eingerichtet.' : 'Offline-Paket noch nicht bestätigt.'), p('Alle Trainingsdaten bleiben lokal. Das Löschen von Website-Daten, eine Neuinstallation, ein Gerätewechsel oder eine andere Web-App-Adresse können zum Verlust führen. Safari und die Home-Bildschirm-App können getrennte Datenbestände haben.'), !navigator.locks ? p('Dieser Browser unterstützt keine Schreibsperre zwischen Tabs. Nur eine Instanz gleichzeitig verwenden.') : null, p('Regelmäßig JSON-Backups sichern. Diese enthalten persönliche Daten und sind nicht verschlüsselt.'), button('Dauerhafte Speicherung anfragen', async () => { try {
+} persist(k, r); render(); toast('Eintrag übernommen.'); }, 'full')); }; const fresh = { id: M.id(), name: '', ...(k === 'locations' ? { chain: '' } : k === 'devices' ? { locationId: null, basis: 'machine', manufacturer: '', model: '', note: '', exerciseIds: [] } : {}) }; return card(h(label), ...data[k].map(r => { const edit = M.clone(r); return el('details', {}, el('summary', {}, r.name+(r.archived?' · Archiv':'')), entry(edit)); }), entry(fresh, true)); }; const named = r => input('Name', r.name, v => r.name = v); const prefs = data.settings[0]; return [...title('Einstellungen', 'Version 1.7 · Stammdaten und Datensicherung'), card(h('Datenspeicherung'), p(offline ? 'Offline-Paket eingerichtet.' : 'Offline-Paket noch nicht bestätigt.'), p('Alle Trainingsdaten bleiben lokal. Das Löschen von Website-Daten, eine Neuinstallation, ein Gerätewechsel oder eine andere Web-App-Adresse können zum Verlust führen. Safari und die Home-Bildschirm-App können getrennte Datenbestände haben.'), !navigator.locks ? p('Dieser Browser unterstützt keine Schreibsperre zwischen Tabs. Nur eine Instanz gleichzeitig verwenden.') : null, p('Regelmäßig JSON-Backups sichern. Diese enthalten persönliche Daten und sind nicht verschlüsselt.'), button('Dauerhafte Speicherung anfragen', async () => { try {
         const ok = await navigator.storage?.persist?.();
         toast(ok ? 'Browser meldet dauerhaften Speichermodus. Backup weiterhin empfohlen.' : 'Speicherschutz nicht gewährt oder nicht unterstützt.');
     }
     catch {
         toast('Speicherschutz nicht verfügbar.');
-    } }, 'full'), p('Letzter erzeugter Export: ' + (prefs.lastBackup ? new Date(prefs.lastBackup).toLocaleString('de-DE') : 'Noch keiner'))), card(h('Backup'), p('Export erstellt eine vollständige JSON-Datei. Prüfe, dass sie in der Dateien-App gespeichert wurde.'), button('Vollständiges Backup exportieren', () => action(async () => { const t = M.now(); const d = await DB.readAll(db); d.settings[0].lastBackup = t; prepared = new File([JSON.stringify(M.backup(d), null, 2)], `TrainingLog_Backup_${M.day()}.json`, { type: 'application/json' }); prefs.lastBackup = t; await persist('settings', prefs); render(); toast('Backup vorbereitet. Jetzt teilen oder herunterladen.'); }), 'primary full'), prepared ? row(button('Backup teilen / Dateien', async () => { try {
+    } }, 'full'), p('Letzter erzeugter Export: ' + (prefs.lastBackup ? new Date(prefs.lastBackup).toLocaleString('de-DE') : 'Noch keiner'))), retentionCard(prefs), card(h('Backup'), p('Export erstellt eine vollständige JSON-Datei. Prüfe, dass sie in der Dateien-App gespeichert wurde.'), button('Vollständiges Backup exportieren', () => action(async () => { const t = M.now(); const d = await DB.readAll(db); d.settings[0].lastBackup = t; prepared = new File([JSON.stringify(M.backup(d), null, 2)], `TrainingLog_Backup_${M.day()}.json`, { type: 'application/json' }); prefs.lastBackup = t; await persist('settings', prefs); render(); toast('Backup vorbereitet. Jetzt teilen oder herunterladen.'); }), 'primary full'), prepared ? row(button('Backup teilen / Dateien', async () => { try {
         if (navigator.canShare?.({ files: [prepared] })) {
             await navigator.share({ files: [prepared], title: 'TrainingLog Backup' });
         }
@@ -693,7 +801,7 @@ function settings() { const master = (k, label, fields) => { const entry = (r, i
         } } }))), master('locations', 'Fitnessstudio-Standorte', r => [named(r), input('Fitnessstudiokette (optional)', r.chain, v => r.chain = v)]), master('devices', 'Geräte', (r, isNew) => [named(r), isNew ? select('Standort', r.locationId, byName('locations'), v => r.locationId = v) : p('Standort: ' + locName(r.locationId) + ' (fest; für anderes Gerät neuen Eintrag anlegen)'), input('Hersteller', r.manufacturer, v => r.manufacturer = v), input('Modell', r.model, v => r.model = v), select('Standard-Gewichtsbezugsart', r.basis, optsBasis(), v => r.basis = v, false), r.archived?p('Historisches Gerät: '+(r.archiveReason||'Für neue Trainings ausgeblendet.'),'warning'):null,r.catalogNote?p(r.catalogNote):null,r.targetGroup?p('Coach-Gruppe: '+r.targetGroup+' · nur für Vorgaben, nicht für Historie.'):null,note('Gerätenotizen', r.note, v => r.note = v), p('Zugeordnete Übungen'), ...data.exercises.map(x => el('label', {}, div('row', el('input', { type: 'checkbox', checked: r.exerciseIds.includes(x.id), onchange: e => { if (e.target.checked)
                 r.exerciseIds.push(x.id);
             else
-                r.exerciseIds = r.exerciseIds.filter(v => v !== x.id); } }), x.name)))]), master('scales', 'Waagen', r => [named(r)]), card(h('Installation auf dem iPhone'), p('In Safari die HTTPS-Adresse öffnen, Teilen → Zum Home-Bildschirm → Als Web-App öffnen (falls angezeigt). Anschließend die App über das neue Symbol starten und warten, bis das Offline-Paket eingerichtet ist.'), p('Bei Wechsel von Safari zur Home-Bildschirm-App: Backup in Safari exportieren, in der installierten App importieren. Danach ausschließlich diese App verwenden.')), p('TrainingLog · Version 1.6.1 · Ohne Konto, Tracking oder Cloud.')]; }
+                r.exerciseIds = r.exerciseIds.filter(v => v !== x.id); } }), x.name)))]), master('scales', 'Waagen', r => [named(r)]), card(h('Installation auf dem iPhone'), p('In Safari die HTTPS-Adresse öffnen, Teilen → Zum Home-Bildschirm → Als Web-App öffnen (falls angezeigt). Anschließend die App über das neue Symbol starten und warten, bis das Offline-Paket eingerichtet ist.'), p('Bei Wechsel von Safari zur Home-Bildschirm-App: Backup in Safari exportieren, in der installierten App importieren. Danach ausschließlich diese App verwenden.')), p('TrainingLog · Version 1.7 · Ohne Konto, Tracking oder Cloud.')]; }
 async function acquireWriter() { if (!navigator.locks)
     return true; return new Promise((resolve, reject) => { navigator.locks.request('traininglog-writer', { ifAvailable: true }, lock => { resolve(!!lock); return lock ? new Promise(() => { }) : undefined; }).catch(reject); }); }
 async function init() { try {
@@ -704,6 +812,7 @@ async function init() { try {
     }
     db = await DB.openDB();
     data = await DB.readAll(db);
+    if(data.settings[0].retention){try{await runRetention({refresh:false});}catch(e){toast('Bereinigung nicht erfolgt: '+e.message);}}
     updateSave();
     render();
     if ('serviceWorker' in navigator) {
@@ -725,4 +834,9 @@ catch (e) {
     save.textContent = 'Datenbankfehler';
     main.replaceChildren(...title('Datenbank nicht verfügbar', e.message), p('Keine Daten wurden absichtlich gelöscht. Öffne die Anwendung erneut oder überprüfe die Browser-Einstellungen.'));
 } }
+document.addEventListener?.('visibilitychange',()=>{
+    if(document.visibilityState==='visible'&&data?.settings[0].retention&&!sessionId&&!activeDialog&&!busy&&!document.activeElement?.matches('input,textarea,select')){
+        action(()=>{if(!sessionId&&!activeDialog&&!document.activeElement?.matches('input,textarea,select'))return runRetention();});
+    }
+});
 init();

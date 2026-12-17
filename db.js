@@ -69,3 +69,14 @@ export async function resumeSkipped(db,v) {
     if(conflict)throw Error('Bitte das aktive Training zuerst abschließen.');
     return v;
 }
+
+// Keep the compact references and remove only the explicitly planned old records atomically.
+export async function retain(db, plan) {
+    const next=validateBackup({format:'TrainingLog',version:VERSION,exportedAt:new Date().toISOString(),data:plan.next});
+    const t=db.transaction([...new Set(['settings',...plan.deletes.map(([k])=>k)])],'readwrite'),end=done(t);
+    try {
+        t.objectStore('settings').put(next.settings[0]);
+        for(const [k,id] of plan.deletes)t.objectStore(k).delete(id);
+    }catch(e){t.abort();await end.catch(()=>{});throw e;}
+    await end;
+}
