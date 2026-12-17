@@ -276,12 +276,30 @@ export function moveExercise(s,from,to,{reason,note=''}={}) {
     appendDeviation(s,x,'order',x.name+' · Position '+(from+1),x.name+' · Position '+(to+1),reason,note);
     return to;
 }
+// A planned range is a navigation aid, never an actual logged value.
+export function wheelSuggestion(session,x,index,kind,reference=null,devices=[]) {
+    const v=x.sets[index];if(!v)return null;
+    const prev=x.sets[index-1],k=kind==='weight'?'weight':'reps';
+    if(k==='weight'&&prev&&!prev.skipped&&!x.skipped&&prev.basis===v.basis&&prev.weight!=null)return prev.weight;
+    if(reference?.[k]!=null)return reference[k];
+    if(!targetApplies(session,x,v.basis,devices))return null;
+    if(k==='weight'){
+        const parsed=parseTargetWeight(v.target?.weight);
+        if(!parsed.valid||parsed.value==null)return null;
+        return typeof parsed.value==='number'?parsed.value:parse(parsed.value.split('–')[0]).value;
+    }
+    const raw=String(v.target?.reps??'').trim();
+    const match=raw.match(/^(\d+(?:[,.]5)?)(?:\s*[-–—]\s*(\d+(?:[,.]5)?))?$/);
+    if(!match)return null;
+    const lower=parseReps(match[1]),upper=match[2]?parseReps(match[2]):lower;
+    return lower.valid&&upper.valid&&lower.value<=upper.value?lower.value:null;
+}
 export function wheelParts(kind,actual,suggestion=null) {
     const valid=v=>Number.isFinite(v)&&v>=0&&v<=100000;
     const start=valid(actual)?actual:valid(suggestion)?Math.floor(suggestion):0;
     const scale=kind==='reps'?2:10;
     const rounded=Math.round(start*scale),whole=Math.floor(rounded/scale),fraction=rounded%scale;
-    const defaultMax=kind==='reps'?30:60,step=kind==='reps'?10:20;
+    const defaultMax=kind==='reps'?50:300,step=kind==='reps'?10:20;
     const max=Math.min(whole+300,Math.max(defaultMax,Math.ceil((whole+Math.max(step,whole*.25))/step)*step));
     const min=Math.max(0,whole-200,max-500);
     return {whole, fraction, scale, min:Math.min(whole,min),max:Math.max(whole,max),exact:actual==null||rounded/scale===actual};
@@ -311,6 +329,7 @@ export function reportIssues(data, from, to) {
             if (!x.sets.length) add(s,i,null,x.name + ': keine Sätze','exercise');
             if (relevant && !x.deviceId && x.sets.some(v=>!v.skipped && v.basis!=='none')) add(s,i,null,x.name + ': Gerät nicht angegeben','device');
             if (relevant && !x.locationId && s.locationId) add(s,i,null,x.name + ': Standort fehlt','location');
+            if (relevant && x.locationId && s.locationId && x.locationId!==s.locationId) add(s,i,null,x.name + ': Standort weicht von der Trainingseinheit ab','location');
             const groupUnknown=x.basis==='unknown'&&x.sets.some(v=>!v.skipped)&&x.sets.filter(v=>!v.skipped).every(v=>v.basis==='unknown');
             if(groupUnknown)add(s,i,null,x.name + ': Gewichtsbezugsart fehlt','device');
             x.sets.forEach((v,j) => {
