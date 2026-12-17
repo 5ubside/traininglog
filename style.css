@@ -40,3 +40,10 @@ button.unit.unit-skipped{border-color:#55565d;background:#19191c}
 .review-heading strong{font-size:17px}
 .review-group .issue{padding-left:12px}
 .review-group[open]>summary .chevron{transform:rotate(180deg)}
+
+/* V1.5: a single location and consolidated confirmation for legacy missing assignments. */
+.device-confirm-line{display:block;border-top:1px solid var(--line);padding:10px 0}
+.device-confirm-line>.row{flex-wrap:nowrap;gap:12px;min-height:44px}
+.device-confirm-line input[type=checkbox]{width:24px;min-height:24px;flex-shrink:0;accent-color:var(--accent)}
+.device-confirm-line strong{color:var(--text);font-size:15px}
+.device-confirm-line .stack{gap:4px}

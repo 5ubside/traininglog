@@ -162,9 +162,10 @@ function render() { if (!data)
 } if (!v)
     v = ({ Training: home, Trainingsplan: plans, Verlauf: history, Bericht: reports, Einstellungen: settings, Zusatzinformationen: additional }[tab])(); main.append(...v.flat(Infinity).filter(Boolean)); }
 function openSession(s, issue = null) {
+    if(M.autoAssignOpenDevices(s,data))persist('sessions',s);
     sessionId = s.id; focusIssue = issue; render();
     if (issue) {
-        const node = issue.exerciseIndex == null ? document.querySelector(issue.field === 'finish' ? '#finish-training' : '#training-location') :
+        const node = issue.exerciseIndex == null || issue.field==='location' ? document.querySelector(issue.field === 'finish' ? '#finish-training' : '#training-location') :
             document.querySelector('[data-exercise="'+issue.exerciseIndex+'"]');
         const target = issue.setIndex == null ? node : node?.querySelector('[data-set="'+issue.setIndex+'"]');
         const field = ['weight','reps','rir'].includes(issue.field) ? target?.querySelector('[data-field="'+issue.field+'"]') : issue.field==='basis'?target?.querySelector('select'):null;
@@ -214,7 +215,7 @@ function home() {
     const skipped=new Set(data.sessions.filter(s=>s.state==='skipped'&&inWeek(s)).map(s=>s.templateId));
     return [...title('Training', planSubtitle()),
         a?card(div('eyebrow','AKTIVES TRAINING'),h(a.name),p(displayDate(a.date)+' · '+(a.locationName||'Standort offen')),button('Training fortsetzen',()=>openSession(a),'primary full')):null,
-        !a&&configured?card(select('Trainingsstandort',location,byName('locations'),v=>{location=v;const prefs=data.settings[0];prefs.lastLocationId=v;persist('settings',prefs);}),!data.locations.length?button('Standort anlegen',()=>changeTab('Einstellungen'),'full'):null):null,
+        !a&&configured?card(select('Trainingsstandort',location,byName('locations'),v=>{location=v;const prefs=data.settings[0];prefs.lastLocationId=v;persist('settings',prefs);}),p('Gilt für alle Übungen dieser Einheit. Geräte werden automatisch zugeordnet.'),!data.locations.length?button('Standort anlegen',()=>changeTab('Einstellungen'),'full'):null):null,
         !configured?card(h('Dein erster Wochenplan'),p('Importiere die Trainingsplandatei deines Coaches. Übungen, Sätze und Vorgaben werden automatisch eingerichtet.'),button('Trainingsplan importieren',()=>changeTab('Trainingsplan'),'primary full')):null,
         div('grid',data.templates.slice().sort((a,b)=>M.UNITS.indexOf(a.name)-M.UNITS.indexOf(b.name)).map(t=>{
             const last=data.sessions.filter(s=>s.templateId===t.id&&s.state==='done').sort((a,b)=>b.date.localeCompare(a.date))[0];
@@ -222,6 +223,7 @@ function home() {
                 if(!t.items.length){tab='Trainingsplan';planId=null;render();toast('Bitte zuerst einen Wochenplan importieren.');return;}
                 const previous=data.sessions.find(s=>s.templateId===t.id&&s.date===M.day()&&s.state==='skipped');
                 if(previous){openSession(previous);return;}
+                if(!location||!lookup('locations',location)){toast('Bitte zuerst den Trainingsstandort auswählen.');document.querySelector('[aria-label="Trainingsstandort"]')?.focus();return;}
                 const s=await DB.start(db,M.snapshot(t,data,location));if(!lookup('sessions',s.id))data.sessions.push(s);openSession(s);
             })},div('row between',el('strong',{},t.name),completed.has(t.id)?el('span',{class:'green','aria-label':'Diese Woche dokumentiert'},'✓'):skipped.has(t.id)?el('span',{class:'muted','aria-label':'Diese Woche ausgelassen'},'–'):null),
             el('small',{},t.items.length+' Übungen · '+t.items.reduce((n,x)=>n+x.sets.length,0)+' Sätze'),el('small',{},skipped.has(t.id)&&!completed.has(t.id)?'Diese Woche ausgelassen':last?'Letztes: '+displayDate(last.date):'Noch nicht trainiert'));
@@ -277,15 +279,17 @@ function importPanel() {
         });
     }});
     const i=importPreview?.info;
-    return card(h('Wochenplan oder Standorte importieren'),p('JSON-Datei deines Coaches oder die Standortdatei auswählen. Bestehende Trainings, Geräte und Notizen bleiben erhalten.'),choose,
+    return card(h('Wochenplan oder Standorte importieren'),p('Wochenplan, Standortdatei oder Geräteupdate auswählen. Bestehende Leistungen und Notizen bleiben erhalten.'),choose,
         importError?p(importError,'error'):null,
-        i?div('import-preview',h(i.name),i.setup?p(i.count+' neue oder ergänzte Stammdatensätze · '+i.locations+' Standorte · '+i.devices+' Geräte','large-stat'):p(M.dateDE(i.start)+' – '+M.dateDE(i.end)),i.setup?p('Nur Standort- und Gerätekonfiguration. Trainingsplan, Leistungen und Notizen bleiben unverändert.'):p(i.count+' Übungen · '+i.setCount+' Arbeitssätze','large-stat'),
+        i?div('import-preview',h(i.name),i.setup?p(i.count+' neue oder ergänzte Stammdatensätze · '+i.locations+' Standorte · '+i.devices+' Geräte','large-stat'):p(M.dateDE(i.start)+' – '+M.dateDE(i.end)),i.setup?p(i.revision?'Geräteinventar aktualisieren. '+i.archived+' alte Geräte bleiben für den Verlauf gespeichert. Trainingsplan, Satzwerte und Notizen bleiben unverändert.':'Nur Standort- und Gerätekonfiguration. Trainingsplan, Leistungen und Notizen bleiben unverändert.'):p(i.count+' Übungen · '+i.setCount+' Arbeitssätze','large-stat'),
             ...(i.units||[]).map(u=>div('row between line-lite',el('strong',{},u.name),el('small',{},u.count+' Übungen · '+u.sets+' Sätze'))),
             i.sessions||i.weights||i.notes?p('Zusätzlich aus dem Erstimport: '+i.sessions+' Trainings, '+i.weights+' Morgengewichte, '+i.notes+' Tagesnotizen.'):null,
-            ...i.conflicts.map(c=>p(c,'warning')),active()?p('Ein begonnenes Training behält seinen bisherigen Plan.','warning'):null,
-            button(i.setup?'Standorte übernehmen':'Wochenplan übernehmen',()=>action(async()=>{
+            ...(i.corrections||[]).map(c=>el('details',{open:''},el('summary',{},M.dateDE(c.date)+' · '+c.unit+' · '+c.count+' Zuordnungen korrigieren'),p('Nur Geräte-, Standort- und Bezugsartkorrekturen. Die tatsächlich eingetragenen Satzwerte und Notizen bleiben erhalten.'),...c.items.map(v=>p(v)))),
+            ...i.conflicts.map(c=>p(c,'warning')),active()?p(i.setup?'Offene Übungen erhalten eindeutige Geräte automatisch; vorhandene Leistungen und der Plan-Snapshot bleiben unangetastet.':'Ein begonnenes Training behält seinen bisherigen Plan.','warning'):null,
+            button(i.setup?(i.revision?(i.corrections?.length?'Geräte und Korrekturen übernehmen':'Geräteinventar übernehmen'):'Standorte übernehmen'):'Wochenplan übernehmen',()=>action(async()=>{
                 const result=prepareImport(importFile,data);
-                if(result.entries.length)await DB.putMany(db,result.entries);data=result.data;importFile=null;importPreview=null;importError='';render();toast(result.info.setup?'Standorte gespeichert.':'Wochenplan gespeichert.');
+                if(result.info.setup){const draft=result.data.sessions.find(s=>s.state==='active');if(draft&&M.autoAssignOpenDevices(draft,result.data))result.entries.push(['sessions',draft]);}
+                if(result.entries.length)await DB.putMany(db,result.entries);data=result.data;importFile=null;importPreview=null;importError='';render();toast(result.info.setup?(result.info.revision?'Geräteupdate gespeichert.':'Standorte gespeichert.'):'Wochenplan gespeichert.');
             }),'primary full'),button('Abbrechen',clear,'full subtle')):null,
         el('details',{},el('summary',{},'Dateiformat für deinen Coach'),p('Kopiere diese einmalige Anweisung in deinen Coach-Chat. Sie enthält die aktuellen Übungs- und Geräte-IDs.'),el('textarea',{readonly:'',class:'report','aria-label':'Coach-Importanweisung'},coachSpec(data)),button('Coach-Anweisung kopieren',async()=>{try{await navigator.clipboard.writeText(coachSpec(data));toast('Anweisung kopiert.');}catch{const n=document.querySelector('[aria-label="Coach-Importanweisung"]');n.focus();n.select();toast('Bitte manuell kopieren.');}},'full')));
 }
@@ -315,7 +319,7 @@ else
         e.name = v;
         persist('exercises', e);
     } }), select('Geplanter Standort', x.locationId, byName('locations'), v => { x.locationId = v; if (lookup('devices', x.deviceId)?.locationId !== v)
-        x.deviceId = null; patch(); render(); }), select('Bevorzugtes Gerät', x.deviceId, data.devices.filter(d => !x.locationId || d.locationId === x.locationId).map(d => [d.id, d.name + ' · ' + locName(d.locationId)]), v => { x.deviceId = v; const d = lookup('devices', v); if (d) {
+        x.deviceId = null; patch(); render(); }), select('Bevorzugtes Gerät', x.deviceId, data.devices.filter(d => d.id===x.deviceId || M.selectableDevice(d)&&(!x.locationId || d.locationId === x.locationId)&&d.exerciseIds.includes(x.exerciseId)).map(d => [d.id, d.name + ' · ' + locName(d.locationId)+(d.archived?' · Archiv':'')]), v => { x.deviceId = v; const d = lookup('devices', v); if (d) {
         x.basis = d.basis;
         x.locationId = d.locationId;
         if (!d.exerciseIds.includes(x.exerciseId)) {
@@ -329,14 +333,16 @@ else
         patch();
     } }, { numeric: true, mode: 'text', parser: M.parseTargetWeight, placeholder: '40–45', errorText: 'Zahl oder aufsteigender Bereich' }), input('Ziel Wdh.', s.reps, v => { s.reps = v; patch(); }, { placeholder: '8–12' }), input('Ziel RIR', s.rir, v => { s.rir = v; patch(); }, { placeholder: '0–2 / 3+' })))), button('+ Plansatz', () => { x.sets.push({ ...M.clone(x.sets.at(-1) || M.target()), id: M.id() }); patch(); render(); }, 'full'))), card(h('Übung hinzufügen'), select('Vorhandene Übung', null, byName('exercises'), v => existing = v), input('Oder neue Übung', '', v => newName = v), button('Übung hinzufügen', add, 'primary full'))]; }
 function skippedView(s){
+    let resumeLocation=s.locationId??defaultLocation();
     const patch=()=>{s.updated=M.now();persist('sessions',s);};
     return [button(tab==='Bericht'?'‹ Zurück zum Bericht':'‹ Übersicht',()=>{sessionId=null;render();},'link'),
         ...title(s.name,'Bewusst ausgelassen'),
         card(p('Keine Trainingsleistung dokumentiert.'),input('Datum',s.date,v=>{if(v){if(data.sessions.some(r=>r.id!==s.id&&r.templateId===s.templateId&&r.date===v)){toast('Für dieses Datum existiert bereits diese Einheit.');render();return;}s.date=v;patch();}},{type:'date'}),
-            note('Bemerkung (optional)',s.skipNote,v=>{s.skipNote=v;patch();},10000),note('Trainingsnotiz',s.note,v=>{s.note=v;patch();})),
+            note('Bemerkung (optional)',s.skipNote,v=>{s.skipNote=v;patch();},10000),note('Trainingsnotiz',s.note,v=>{s.note=v;patch();}),select('Trainingsstandort bei Wiederaufnahme',resumeLocation,byName('locations'),v=>resumeLocation=v)),
         button('Training doch durchführen',()=>action(async()=>{
             if(active())throw Error('Bitte zuerst das aktive Training abschließen.');
-            const next=M.clone(s);next.state='active';if(next.skipNote)next.note=[next.note,'Ursprüngliche Bemerkung: '+next.skipNote].filter(Boolean).join('\n');delete next.skipNote;next.updated=M.now();
+            if(!resumeLocation||!lookup('locations',resumeLocation))throw Error('Bitte den Trainingsstandort auswählen.');
+            const next=M.clone(s);next.state='active';if(next.skipNote)next.note=[next.note,'Ursprüngliche Bemerkung: '+next.skipNote].filter(Boolean).join('\n');delete next.skipNote;M.correctSessionLocation(next,resumeLocation,data);M.autoAssignOpenDevices(next,data);next.updated=M.now();
             // The chosen omission date and original plan stay unchanged.
             await DB.resumeSkipped(db,next);data.sessions[data.sessions.findIndex(v=>v.id===s.id)]=next;openSession(next);
         }),'primary full'),
@@ -377,23 +383,37 @@ function sessionView(s) {
     const rebuild=(i)=>{if(i!=null){s.cursor=i;if(s.state==='done'||(readyStates[i] && M.resolvedExercise(s.items[i])))openOverride=i;}patch();render();};
     const readyStates=s.items.map(M.resolvedExercise);
     const setLocation=v=>{
-        if(s.locationId===v)return;
-        const hasValues=s.items.some(x=>x.sets.some(y=>[y.weight,y.reps,y.rir].some(z=>z!=null)));
-        if(hasValues&&!confirm('Standort ändern? Gerätezuordnungen werden für alle Übungen zurückgesetzt; Satzwerte bleiben erhalten.')){render();return;}
-        s.locationId=v;s.locationName=locName(v);
-        for(const x of s.items){
-            x.locationId=v;x.locationName=s.locationName;
-            const planned=M.planItem(s,x);const d=hasValues||planned?.exerciseId!==x.exerciseId?null:M.plannedDevice(planned,data,v);
-            x.deviceId=d?.id??null;x.deviceName=d?.name??'';
-            if(d){x.basis=d.basis;x.sets.forEach(y=>y.basis=d.basis);}
-        }
+        if(!v){toast('Bitte einen Trainingsstandort auswählen.');render();return;}
+        if(s.locationId===v&&s.items.every(x=>x.locationId===v))return;
+        const hasValues=M.hasSessionInput(s);
+        if(hasValues&&!confirm('War der Trainingsstandort bisher falsch? Diese Korrektur betrifft die gesamte Einheit. Bereits dokumentierte Satzwerte und ihre Gewichtsbezugsarten bleiben erhalten. Nicht passende Geräte müssen anschließend bestätigt werden.')){render();return;}
+        M.correctSessionLocation(s,v,data,{confirmed:hasValues});
         if(s.state==='active'){const prefs=data.settings[0];prefs.lastLocationId=v;persist('settings',prefs);}
         rebuild();
     };
+    const inconsistent=s.items.some(x=>x.locationId!==s.locationId);
     const locationBox=el('details',{id:'training-location',open:!s.locationId||focusIssue?.field==='location'?'':null},el('summary',{},displayDate(s.date)+' · '+(s.locationName||'Standort wählen')),
         input('Trainingsdatum',s.date,v=>{if(v){s.date=v;rebuild();}},{type:'date'}),
         select('Trainingseinheit',s.templateId,byName('templates'),v=>{s.templateId=v;s.name=lookup('templates',v).name;rebuild();},false),
-        select('Trainingsstandort',s.locationId,byName('locations'),setLocation));
+        select(s.locationId?'Trainingsstandort korrigieren':'Trainingsstandort festlegen',s.locationId,byName('locations'),setLocation,false),
+        p('Der Standort gilt für die gesamte Einheit. Nur korrigieren, wenn die ursprüngliche Auswahl falsch war.'),
+        s.locationId&&inconsistent?button('Abweichende Standortzuordnungen korrigieren',()=>setLocation(s.locationId),'full subtle'):null);
+    const suggestions=M.missingDeviceSuggestions(s,data);
+    function reviewDevices(){
+        const checked=new Set(suggestions.map(v=>v.itemId));
+        const error=el('p',{class:'error','aria-live':'polite'});
+        const content=div('sheet-content',p('Bestätige nur die Geräte, die du tatsächlich an diesem Standort verwendet hast. Satzwerte und Gewichtsbezugsarten bleiben unverändert.'),
+            ...suggestions.map(v=>el('label',{class:'device-confirm-line'},div('row',el('input',{type:'checkbox',checked:true,onchange:e=>{if(e.target.checked)checked.add(v.itemId);else checked.delete(v.itemId);}}),div('stack',el('strong',{},v.exerciseName),el('small',{},v.deviceName))))),error);
+        modal('Gerätezuordnung bestätigen',content,close=>content.append(button('Ausgewählte Geräte bestätigen',()=>action(async()=>{
+            try{
+                if(!checked.size)throw Error('Bitte mindestens ein Gerät bestätigen.');
+                const next=M.clone(s);
+                for(const v of suggestions.filter(v=>checked.has(v.itemId)))M.confirmMissingDevice(next,v.itemId,lookup('devices',v.deviceId),data);
+                await DB.putMany(db,[['sessions',next]]);
+                data.sessions[data.sessions.findIndex(v=>v.id===s.id)]=next;close(false);render();toast('Gerätezuordnung gespeichert.');
+            }catch(e){error.textContent=e.message;}
+        }),'primary full'),button('Später',()=>close(),'full subtle')));
+    }
     const initial=openOverride??focusIssue?.exerciseIndex??(s.state==='active'?(M.resolvedExercise(s.items[s.cursor]||{sets:[]})?nextIndex(s.cursor):s.cursor):-1);
     openOverride=null;
     function requestMove(from,to=null){
@@ -454,16 +474,21 @@ function sessionView(s) {
         const summary=el('summary',{onclick:e=>{e.preventDefault();if(e.target?.closest?.('.drag-handle'))return;const node=detailsNodes[i].node;setOpen(node.open?-1:i);}},mark,div('exercise-heading',el('strong',{},x.name),subtitle),s.items.length>1?dragHandle(i):null,el('span',{class:'chevron','aria-hidden':'true'},'⌄'));
         const node=el('details',{class:'exercise-card','data-exercise':i,open:i===initial?'':null},summary);
         detailsNodes.push({node,subtitle,mark,pendingComplete:false});
-        const deviceOptions=data.devices.filter(d=>d.locationId===x.locationId).sort((a,b)=>Number(b.exerciseIds.includes(x.exerciseId))-Number(a.exerciseIds.includes(x.exerciseId)));
+        const equipmentLocation=x.locationId??s.locationId;
+        const deviceOptions=data.devices.filter(d=>d.id===x.deviceId||d.locationId===equipmentLocation&&M.selectableDevice(d)&&d.exerciseIds.includes(x.exerciseId));
+        const otherDevices=data.devices.filter(d=>d.locationId===equipmentLocation&&M.selectableDevice(d)&&!d.exerciseIds.includes(x.exerciseId)&&d.id!==x.deviceId);
         let newDeviceName='',newDeviceBasis=x.basis;
         function commitChange(index,entries=[]){
             s.cursor=index;s.updated=M.now();openOverride=index;
             persistMany([...entries,['sessions',s]]);render();
         }
         function requestDevice(d,newDevice=false){
+            if(d&&!newDevice&&!d.exerciseIds.includes(x.exerciseId)&&!confirm('Dieses Gerät ist bisher nicht für '+x.name+' hinterlegt. Möchtest du es wirklich zuordnen?')){render();return;}
             if((d?.id??null)===x.deviceId){render();return;}
-            const required=M.deviceReasonRequired(s,x,d,data.devices)||M.hasWork(x);
+            const deviation=M.deviceReasonRequired(s,x,d,data.devices);
+            const required=deviation||M.hasWork(x);
             const apply=opts=>{
+                if(!x.locationId&&s.locationId){x.locationId=s.locationId;x.locationName=s.locationName;}
                 const target=M.changeDevice(s,i,d,{...opts,devices:data.devices});
                 const entries=[];
                 if(d&&(newDevice||!d.exerciseIds.includes(x.exerciseId))){
@@ -473,6 +498,10 @@ function sessionView(s) {
                 commitChange(target,entries);
             };
             if(!required){apply({});return;}
+            if(!x.deviceId&&d&&M.hasWork(x)&&!deviation&&d.locationId===s.locationId&&(!x.locationId||x.locationId===s.locationId)&&d.exerciseIds.includes(x.exerciseId)){
+                if(!confirm('Hast du die bereits eingetragenen Sätze tatsächlich an diesem Gerät absolviert? Die Satzwerte und Gewichtsbezugsart bleiben unverändert.')){render();return;}
+                M.confirmMissingDevice(s,x.id,d,data);commitChange(i,newDevice?[['devices',d]]:[]);return;
+            }
             let correction=false;
             const extra=M.hasWork(x)?[select('Vorhandene Sätze',correction?'correction':'remaining',[
                 ['remaining','Nur offene Sätze am anderen Gerät'],['correction','Bisheriges Gerät war falsch zugeordnet (Korrektur)']
@@ -498,25 +527,18 @@ function sessionView(s) {
                             if(!e){e={id:M.id(),name:newName.trim()};entries.push(['exercises',e]);}
                         }
                         if(!e)throw Error('Bitte eine Ersatzübung auswählen oder benennen.');
-                        const target=M.substituteExercise(s,i,e,r);commitChange(target,entries);close(false);
+                        const target=M.substituteExercise(s,i,e,r);M.autoAssignOpenDevices(s,data);commitChange(target,entries);close(false);
                     }catch(e){error.textContent=e.message;}
                 },'primary full'),button('Abbrechen',()=>close(),'full subtle'));
             });
         }
-        const deviceSelect=select('Gerät',x.deviceId,deviceOptions.map(d=>[d.id,d.name]),v=>requestDevice(lookup('devices',v)));
+        const deviceSelect=select('Gerät',x.deviceId,deviceOptions.map(d=>[d.id,d.name+(d.archived?' · Archiv':!d.exerciseIds.includes(x.exerciseId)?' · Zuordnung prüfen':'')]),v=>requestDevice(lookup('devices',v)));
         const deviceBox=el('details',{class:'device-options',open:focusIssue?.exerciseIndex===i&&focusIssue?.field==='device'?'':null},
-            el('summary',{},x.deviceName?x.deviceName+' · '+M.TYPES[x.basis]:'Gerät auswählen · '+M.TYPES[x.basis]),
-            select('Standort dieser Übung',x.locationId,byName('locations'),v=>{
-                if(v===x.locationId)return;
-                if(M.hasWork(x)){render();toast('Standort bei dokumentierten Sätzen nur über die Trainingskorrektur ändern.');return;}
-                if(!x.deviceId){x.locationId=v;x.locationName=locName(v);commitChange(i);return;}
-                const old=x.locationName||'Nicht angegeben',next=locName(v)||'Nicht angegeben';
-                askReason('Standort ändern',old+' → '+next,r=>{
-                    // Record the reason using a device change when a device was selected; no values are reassigned.
-                    if(x.deviceId)M.changeDevice(s,i,null,{...r,devices:data.devices});
-                    x.locationId=v;x.locationName=locName(v);commitChange(i);
-                });
-            }),deviceSelect,
+            el('summary',{},x.deviceName?x.deviceName+' · '+M.TYPES[x.basis]:x.basis==='none'?'Kein Zusatzgewicht':'Gerät noch nicht zugeordnet · '+M.TYPES[x.basis]),
+            x.locationId&&x.locationId!==s.locationId?p('Bisher dokumentierter Standort: '+(x.locationName||locName(x.locationId))+'. Korrekturen am Standort erfolgen nur oben für die gesamte Einheit.','warning'):null,
+            !x.deviceId&&x.basis!=='none'&&!deviceOptions.some(d=>d.exerciseIds.includes(x.exerciseId))?p('Für diese Übung ist hier noch kein Gerät hinterlegt. Standortdatei einmalig importieren oder ein Gerät anlegen.'):null,
+            deviceSelect,
+            otherDevices.length?el('details',{},el('summary',{},'Weiteres vorhandenes Gerät zuordnen'),p('Nur auswählen, wenn dieses Gerät tatsächlich für diese Übung verwendet wird.'),select('Weiteres Gerät',null,otherDevices.map(d=>[d.id,d.name]),v=>{if(v)requestDevice(lookup('devices',v));})):null,
             select('Gewichtsbezugsart',x.basis,optsBasis(),v=>{
                 if(x.sets.some(y=>y.weight!=null)&&!confirm('Gewichtsbezugsart aller Sätze ändern? Keine Umrechnung.')){render();return;}
                 x.basis=v;x.sets.forEach(y=>y.basis=v);const device=lookup('devices',x.deviceId);if(device?.basis==='unknown'&&v!=='unknown'){device.basis=v;persist('devices',device);}rebuild(i);
@@ -524,10 +546,10 @@ function sessionView(s) {
             el('details',{},el('summary',{},'Neues Gerät direkt anlegen'),input('Gerätebezeichnung','',v=>newDeviceName=v,{placeholder:'z. B. Matrix – Seitheben'}),
                 select('Gewichtsbezugsart',newDeviceBasis,optsBasis(),v=>newDeviceBasis=v,false),
                 button('Gerät anlegen und auswählen',()=>{
-                    if(!x.locationId||!newDeviceName.trim()){toast('Bitte Standort und Gerätebezeichnung angeben.');return;}
-                    const existing=data.devices.filter(d=>d.locationId===x.locationId&&d.name.trim().toLowerCase()===newDeviceName.trim().toLowerCase());
+                    if(!equipmentLocation||!newDeviceName.trim()){toast('Bitte Standort und Gerätebezeichnung angeben.');return;}
+                    const existing=data.devices.filter(d=>d.locationId===equipmentLocation&&d.name.trim().toLowerCase()===newDeviceName.trim().toLowerCase());
                     if(existing.length){toast('Gerät bereits vorhanden – bitte aus der Liste auswählen.');return;}
-                    const d={id:M.id(),name:newDeviceName.trim(),locationId:x.locationId,basis:newDeviceBasis,manufacturer:'',model:'',note:'',exerciseIds:[x.exerciseId]};
+                    const d={id:M.id(),name:newDeviceName.trim(),locationId:equipmentLocation,basis:newDeviceBasis,manufacturer:'',model:'',note:'',exerciseIds:[x.exerciseId]};
                     requestDevice(d,true);
                 },'full')),
             button('Übung austauschen',requestReplacement,'full subtle'));
@@ -582,7 +604,7 @@ function sessionView(s) {
                 },'quick-weight');
                 weightCopyButtons.push({button:quick,x,j});
             }
-            section.append(div('row between',el('strong',{},'Satz '+(j+1)+(v.origin==='extra'?' · Zusatz':'')),stat),
+            section.append(...[div('row between',el('strong',{},'Satz '+(j+1)+(v.origin==='extra'?' · Zusatz':'')),stat),
                 (!common||!allSameScope)&&!replaced?p(M.targetLabel(M.targetScope(s,x,v.basis,data.devices))+': '+goalText(v.target),'hint'):null,
                 p(ref?'Letztes Mal ('+displayDate(ref.date)+'): '+M.fmt(ref.weight)+' kg · '+M.fmt(ref.reps)+' Wdh. · '+M.fmt(ref.rir)+' RIR':'Noch keine Trainingsdaten für dieses Gerät.','history'),numeric,quick?div('quick-row',quick):div('empty'),
                 el('details',{class:'set-options',open:focusIssue?.exerciseIndex===i&&focusIssue?.setIndex===j&&focusIssue?.field==='basis'?'':null},el('summary',{},'Satzoptionen'),
@@ -590,7 +612,7 @@ function sessionView(s) {
                     j>0&&x.sets[j-1].weight!=null&&v.basis===x.sets[j-1].basis?button('kg vom vorherigen Satz übernehmen',()=>{if(v.weight!=null&&!confirm('Gewicht überschreiben?'))return;v.weight=x.sets[j-1].weight;v.raw.weight=M.fmt(v.weight);v.skipped=false;x.skipped=false;rebuild(i);},'full'):null,
                     ref?button('Letzte Leistung übernehmen',()=>{if([v.weight,v.reps,v.rir].some(n=>n!=null)&&!confirm('Vorhandene Eingaben überschreiben?'))return;for(const k of ['weight','reps','rir']){v[k]=ref[k];v.raw[k]=ref[k]==null?'':M.fmt(ref[k]);}v.skipped=false;x.skipped=false;rebuild(i);},'full'):null,
                     button(v.skipped?'Satz wieder aufnehmen':'Satz auslassen',()=>{if(!v.skipped&&[v.weight,v.reps,v.rir].some(n=>n!=null)&&!confirm('Satz auslassen? Eingaben bleiben erhalten.'))return;v.skipped=!v.skipped;rebuild(i);},'full'),
-                    button('Satz entfernen',()=>{if(confirm('Satz endgültig entfernen?')){x.sets.splice(j,1);rebuild(i);}},'danger full')));
+                    button('Satz entfernen',()=>{if(confirm('Satz endgültig entfernen?')){x.sets.splice(j,1);rebuild(i);}},'danger full'))].filter(Boolean));
             body.append(section);
         });
         body.append(button('+ Zusätzlicher Satz',()=>{x.sets.push(M.set(M.target(),x.basis));x.skipped=false;rebuild(i);},'full subtle'),
@@ -610,6 +632,7 @@ function sessionView(s) {
         ...title(s.name,s.state==='done'?'Abgeschlossen · Korrektur':'Aktives Training'),
         div('session-progress',div('row between',exerciseProgress,setProgress),div('bar',progress)),
         card(locationBox,s.planSnapshot.hint?el('details',{},el('summary',{},'Hinweise des Coaches'),p(s.planSnapshot.hint,'hint')):null),
+        suggestions.length?card(div('row between',h('Gerätezuordnung'),el('span',{class:'tag'},suggestions.length+' offen')),p('Für bereits erfasste Sätze gibt es eindeutige Vorschläge.'),button('Geräte gemeinsam bestätigen',reviewDevices,'full')):null,
         ...exercises,s.deviations?.length?card(el('details',{},el('summary',{},'Planabweichungen · '+s.deviations.length),...s.deviations.map(v=>div('line-lite',el('strong',{},v.from+' → '+v.to),p(M.REASONS[v.reason]+(v.note?' · '+v.note:'')))))):null,card(el('details',{},el('summary',{},s.note?'Trainingsnotiz · vorhanden':'Trainingsnotiz'),note('Notiz',s.note,v=>{s.note=v;patch();})),finish,
             s.state==='active'&&!M.hasSessionInput(s)?button('Training auslassen',()=>skipDialog(s),'full subtle'):null,
             button('Training löschen',()=>action(async()=>{if(!confirm('Training endgültig löschen?'))return;await DB.remove(db,'sessions',s.id);data.sessions=data.sessions.filter(v=>v.id!==s.id);sessionId=null;render();}),'danger full subtle'))];
@@ -636,7 +659,7 @@ function settings() { const master = (k, label, fields) => { const entry = (r, i
 } if (k === 'devices' && !r.locationId) {
     toast('Bitte Standort auswählen.');
     return;
-} persist(k, r); render(); toast('Eintrag übernommen.'); }, 'full')); }; const fresh = { id: M.id(), name: '', ...(k === 'locations' ? { chain: '' } : k === 'devices' ? { locationId: null, basis: 'machine', manufacturer: '', model: '', note: '', exerciseIds: [] } : {}) }; return card(h(label), ...data[k].map(r => { const edit = M.clone(r); return el('details', {}, el('summary', {}, r.name), entry(edit)); }), entry(fresh, true)); }; const named = r => input('Name', r.name, v => r.name = v); const prefs = data.settings[0]; return [...title('Einstellungen', 'Stammdaten, Datensicherung und Offline-Betrieb.'), card(h('Datenspeicherung'), p(offline ? 'Offline-Paket eingerichtet.' : 'Offline-Paket noch nicht bestätigt.'), p('Alle Trainingsdaten bleiben lokal. Das Löschen von Website-Daten, eine Neuinstallation, ein Gerätewechsel oder eine andere Web-App-Adresse können zum Verlust führen. Safari und die Home-Bildschirm-App können getrennte Datenbestände haben.'), !navigator.locks ? p('Dieser Browser unterstützt keine Schreibsperre zwischen Tabs. Nur eine Instanz gleichzeitig verwenden.') : null, p('Regelmäßig JSON-Backups sichern. Diese enthalten persönliche Daten und sind nicht verschlüsselt.'), button('Dauerhafte Speicherung anfragen', async () => { try {
+} persist(k, r); render(); toast('Eintrag übernommen.'); }, 'full')); }; const fresh = { id: M.id(), name: '', ...(k === 'locations' ? { chain: '' } : k === 'devices' ? { locationId: null, basis: 'machine', manufacturer: '', model: '', note: '', exerciseIds: [] } : {}) }; return card(h(label), ...data[k].map(r => { const edit = M.clone(r); return el('details', {}, el('summary', {}, r.name+(r.archived?' · Archiv':'')), entry(edit)); }), entry(fresh, true)); }; const named = r => input('Name', r.name, v => r.name = v); const prefs = data.settings[0]; return [...title('Einstellungen', 'Stammdaten, Datensicherung und Offline-Betrieb.'), card(h('Datenspeicherung'), p(offline ? 'Offline-Paket eingerichtet.' : 'Offline-Paket noch nicht bestätigt.'), p('Alle Trainingsdaten bleiben lokal. Das Löschen von Website-Daten, eine Neuinstallation, ein Gerätewechsel oder eine andere Web-App-Adresse können zum Verlust führen. Safari und die Home-Bildschirm-App können getrennte Datenbestände haben.'), !navigator.locks ? p('Dieser Browser unterstützt keine Schreibsperre zwischen Tabs. Nur eine Instanz gleichzeitig verwenden.') : null, p('Regelmäßig JSON-Backups sichern. Diese enthalten persönliche Daten und sind nicht verschlüsselt.'), button('Dauerhafte Speicherung anfragen', async () => { try {
         const ok = await navigator.storage?.persist?.();
         toast(ok ? 'Browser meldet dauerhaften Speichermodus. Backup weiterhin empfohlen.' : 'Speicherschutz nicht gewährt oder nicht unterstützt.');
     }
@@ -667,10 +690,10 @@ function settings() { const master = (k, label, fields) => { const entry = (r, i
         }
         finally {
             e.target.value = '';
-        } } }))), master('locations', 'Fitnessstudio-Standorte', r => [named(r), input('Fitnessstudiokette (optional)', r.chain, v => r.chain = v)]), master('devices', 'Geräte', (r, isNew) => [named(r), isNew ? select('Standort', r.locationId, byName('locations'), v => r.locationId = v) : p('Standort: ' + locName(r.locationId) + ' (fest; für anderes Gerät neuen Eintrag anlegen)'), input('Hersteller', r.manufacturer, v => r.manufacturer = v), input('Modell', r.model, v => r.model = v), select('Standard-Gewichtsbezugsart', r.basis, optsBasis(), v => r.basis = v, false), r.targetGroup?p('Coach-Gruppe: '+r.targetGroup+' · nur für Vorgaben, nicht für Historie.'):null,note('Gerätenotizen', r.note, v => r.note = v), p('Zugeordnete Übungen'), ...data.exercises.map(x => el('label', {}, div('row', el('input', { type: 'checkbox', checked: r.exerciseIds.includes(x.id), onchange: e => { if (e.target.checked)
+        } } }))), master('locations', 'Fitnessstudio-Standorte', r => [named(r), input('Fitnessstudiokette (optional)', r.chain, v => r.chain = v)]), master('devices', 'Geräte', (r, isNew) => [named(r), isNew ? select('Standort', r.locationId, byName('locations'), v => r.locationId = v) : p('Standort: ' + locName(r.locationId) + ' (fest; für anderes Gerät neuen Eintrag anlegen)'), input('Hersteller', r.manufacturer, v => r.manufacturer = v), input('Modell', r.model, v => r.model = v), select('Standard-Gewichtsbezugsart', r.basis, optsBasis(), v => r.basis = v, false), r.archived?p('Historisches Gerät: '+(r.archiveReason||'Für neue Trainings ausgeblendet.'),'warning'):null,r.catalogNote?p(r.catalogNote):null,r.targetGroup?p('Coach-Gruppe: '+r.targetGroup+' · nur für Vorgaben, nicht für Historie.'):null,note('Gerätenotizen', r.note, v => r.note = v), p('Zugeordnete Übungen'), ...data.exercises.map(x => el('label', {}, div('row', el('input', { type: 'checkbox', checked: r.exerciseIds.includes(x.id), onchange: e => { if (e.target.checked)
                 r.exerciseIds.push(x.id);
             else
-                r.exerciseIds = r.exerciseIds.filter(v => v !== x.id); } }), x.name)))]), master('scales', 'Waagen', r => [named(r)]), card(h('Installation auf dem iPhone'), p('In Safari die HTTPS-Adresse öffnen, Teilen → Zum Home-Bildschirm → Als Web-App öffnen (falls angezeigt). Anschließend die App über das neue Symbol starten und warten, bis das Offline-Paket eingerichtet ist.'), p('Bei Wechsel von Safari zur Home-Bildschirm-App: Backup in Safari exportieren, in der installierten App importieren. Danach ausschließlich diese App verwenden.')), p('TrainingLog · Version 1.4 · Ohne Konto, Tracking oder Cloud.')]; }
+                r.exerciseIds = r.exerciseIds.filter(v => v !== x.id); } }), x.name)))]), master('scales', 'Waagen', r => [named(r)]), card(h('Installation auf dem iPhone'), p('In Safari die HTTPS-Adresse öffnen, Teilen → Zum Home-Bildschirm → Als Web-App öffnen (falls angezeigt). Anschließend die App über das neue Symbol starten und warten, bis das Offline-Paket eingerichtet ist.'), p('Bei Wechsel von Safari zur Home-Bildschirm-App: Backup in Safari exportieren, in der installierten App importieren. Danach ausschließlich diese App verwenden.')), p('TrainingLog · Version 1.6 · Ohne Konto, Tracking oder Cloud.')]; }
 async function acquireWriter() { if (!navigator.locks)
     return true; return new Promise((resolve, reject) => { navigator.locks.request('traininglog-writer', { ifAvailable: true }, lock => { resolve(!!lock); return lock ? new Promise(() => { }) : undefined; }).catch(reject); }); }
 async function init() { try {

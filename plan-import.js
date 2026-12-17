@@ -37,7 +37,7 @@ function resolver(data, collection, ref, name, extra = {}, pred = () => true, al
     else if (x.coachKey !== ref && x.id !== ref) err('Für '+name+' bereits eine andere Coach-ID vorhanden. Bitte diese verwenden.');
     return x;
 }
-function prepareCatalog(file,data,setup=false){
+function prepareCatalog(file,data,setup=false,revision=false){
     const warnings=[];
     const refs = {locations:new Map(),devices:new Map(),scales:new Map(),exercises:new Map()};
     const addRef = (k,r,make) => { const id=key(r?.id,k+'-ID'); if(refs[k].has(id)) err('Doppelte ID in '+k+': '+id); const v=make(r,id); refs[k].set(id,v); return v; };
@@ -50,33 +50,127 @@ function prepareCatalog(file,data,setup=false){
     for(const r of list(file.exercises??[],'Übungen')) addRef('exercises',r,(r,id)=>resolver(data,'exercises',id,text(r.name,'Übungsname',160)));
     for(const r of list(file.devices??[],'Geräte')) addRef('devices',r,(r,id)=>{
         const location=get('locations',r.location,false), b=basis(r.basis);
-        const d=resolver(data,'devices',id,text(r.name,'Gerätename',160),{locationId:location.id, basis:b, manufacturer:optionalText(r.manufacturer,'Hersteller',160),model:optionalText(r.model,'Modell',160),note:optionalText(r.note,'Gerätenotiz'),exerciseIds:[]},d=>d.locationId===location.id,setup?list(r.matchNames??[],'Alternative Gerätenamen',20).map(v=>text(v,'Gerätename',160)):[]);
+        const d=resolver(data,'devices',id,text(r.name,'Gerätename',160),{locationId:location.id, basis:b, manufacturer:optionalText(r.manufacturer,'Hersteller',160),model:optionalText(r.model,'Modell',160),note:revision&&r.refresh===true?'':optionalText(r.note,'Gerätenotiz'),exerciseIds:[]},d=>d.locationId===location.id,setup?list(r.matchNames??[],'Alternative Gerätenamen',20).map(v=>text(v,'Gerätename',160)):[]);
         if(d.basis!==b && !setup) err('Bezugsart des vorhandenen Geräts weicht ab: '+d.name);
-        if(d.basis!==b && setup)warnings.push(d.name+': vorhandene Gewichtsbezugsart bleibt erhalten.');
+        if(revision&&r.refresh===true){
+            const name=text(r.name,'Gerätename',160);
+            if(name!==d.name)d.planLabels=[...new Set([...(d.planLabels||[]),d.name])];
+            d.name=name;
+            if(d.basis!==b)warnings.push(name+': neue Standardbezugsart '+M.TYPES[b]+'; frühere Satzbezugsarten bleiben erhalten.');
+            d.basis=b;
+            if(r.manufacturer!=null)d.manufacturer=optionalText(r.manufacturer,'Hersteller',160);
+            if(r.model!=null)d.model=optionalText(r.model,'Modell',160);
+            if(r.note!=null)d.catalogNote=optionalText(r.note,'Inventarnotiz');
+            d.archived=false;delete d.archiveReason;
+        }else if(d.basis!==b && setup)warnings.push(d.name+': vorhandene Gewichtsbezugsart bleibt erhalten.');
         if(r.targetGroup!=null){
             const group=key(r.targetGroup,'Coach-Gerätegruppe');
             if(d.targetGroup&&d.targetGroup!==group)warnings.push(d.name+': vorhandene Coach-Gerätegruppe bleibt erhalten.');
             else if(d.basis===b)d.targetGroup=group;
         }
-        if(r.planLabels!=null){
-            const labels=list(r.planLabels,'Geräte-Planbezeichnungen',30).map(v=>text(v,'Planbezeichnung',160));
-            d.planLabels=[...new Set([...(d.planLabels||[]),...labels])];
+        for(const field of ['planLabels','selectionLabels','selectionGroups']){
+            if(r[field]!=null&&(field==='planLabels'||revision)){
+                const labels=list(r[field],'Geräte-Planbezeichnungen',60).map(v=>text(v,'Planbezeichnung',160));
+                d[field]=[...new Set([...(d[field]||[]),...labels])];
+            }
         }
-        for(const e of list(r.exercises??[],'Geräteübungen')){ const ex=get('exercises',e,false); if(!d.exerciseIds.includes(ex.id)) d.exerciseIds.push(ex.id); }
+        const wanted=list(r.exercises??[],'Geräteübungen').map(e=>get('exercises',e,false).id);
+        for(const id of wanted)if(!d.exerciseIds.includes(id))d.exerciseIds.push(id);
+        if(revision&&r.removeExercises!=null){
+            const remove=list(r.removeExercises,'Zu entfernende fehlerhafte Zuordnungen',50).map(e=>get('exercises',e,false).id);
+            if(remove.some(id=>wanted.includes(id)))err('Widersprüchliche Geräteübungen: '+d.name);
+            d.exerciseIds=d.exerciseIds.filter(id=>!remove.includes(id));
+        }
         return d;
     });
     return {get,warnings};
 }
-// A setup import adds only reference data. No plans, actual sets, weights or notes are overwritten.
+// A revision may include separately previewed, exact-match metadata corrections.
+// Never create new training records or overwrite any actual kg, reps or RIR values.
+function prepareCorrections(file,data,get,warnings){
+    const changes=[],seen=new Set();
+    for(const c of list(file.corrections??[],'Trainingskorrekturen',50)){
+        if(!c||Object.keys(c).some(k=>!['date','unit','location','items'].includes(k)))err('Ungültige Trainingskorrektur.');
+        const when=date(c.date),unit=text(c.unit,'Einheit',160),keyName=when+' '+unit;
+        if(!M.UNITS.includes(unit)||seen.has(keyName))err('Doppelte oder ungültige Trainingskorrektur.');
+        seen.add(keyName);
+        const loc=get('locations',c.location,false), rows=list(c.items,'Bestätigte Übungen',100);
+        if(!rows.length)err('Keine bestätigten Übungen.');
+        const specs=rows.map(r=>{
+            if(!r||Object.keys(r).some(k=>!['exercise','toExercise','label','device','basis','expected'].includes(k))||!Object.hasOwn(r,'device'))err('Ungültige Übungskorrektur.');
+            const from=get('exercises',r.exercise,false),to=r.toExercise?get('exercises',r.toExercise,false):from;
+            const dev=get('devices',r.device);
+            if(dev&&(dev.locationId!==loc.id||!dev.exerciseIds.includes(to.id)))err('Gerät passt nicht zur bestätigten Übung / zum Standort.');
+            const b=r.basis==null?null:basis(r.basis);
+            const label=r.label==null?null:text(r.label,'Tatsächliche Übungsbezeichnung',160);
+            const expected=list(r.expected,'Erwartete Satzwerte',100).map(v=>{
+                if(!v||Object.keys(v).some(k=>!['weight','reps','rir'].includes(k))||['weight','reps','rir'].some(k=>!Object.hasOwn(v,k)))err('Ungültige erwartete Satzwerte.');
+                const out={};for(const k of ['weight','reps','rir']){const parsed=M.parseActual(k,v[k]);if(!parsed.valid)err('Ungültige erwartete Satzwerte.');out[k]=parsed.value;}
+                return out;
+            });
+            if(!expected.length)err('Fehlende erwartete Satzwerte.');
+            return {from,to,dev,b,label,expected};
+        });
+        const sessions=data.sessions.filter(s=>s.date===when&&s.name===unit&&s.state==='done');
+        if(sessions.length!==1){warnings.push(M.dateDE(when)+' · '+unit+': keine eindeutige abgeschlossene Einheit gefunden; keine Trainingskorrektur vorgenommen.');continue;}
+        const s=sessions[0],next=M.clone(s),matches=[];
+        for(const spec of specs){
+            const available=next.items.filter(x=>(x.exerciseId===spec.from.id||x.exerciseId===spec.to.id)&&!x.skipped&&x.sets.length===spec.expected.length&&x.sets.every((v,i)=>!v.skipped&&['weight','reps','rir'].every(k=>v[k]===spec.expected[i][k])));
+            if(available.length!==1||matches.some(v=>v.item.id===available[0]?.id)){matches.length=0;break;}
+            matches.push({spec,item:available[0]});
+        }
+        if(matches.length!==specs.length){warnings.push(M.dateDE(when)+' · '+unit+': Satzwerte oder Übungszuordnung haben sich seit dem Bericht geändert; gesamte Trainingskorrektur übersprungen.');continue;}
+        if(next.locationId!==loc.id&&matches.length!==next.items.length){
+            warnings.push(M.dateDE(when)+' · '+unit+': Standortwechsel erfordert bestätigte Zuordnung aller Übungen; keine Trainingskorrektur vorgenommen.');continue;
+        }
+        const desc=x=>[x.name,x.deviceName||'Gerät nicht angegeben',x.locationName||'Standort nicht angegeben',M.TYPES[x.basis]].join(' · ');
+        let count=0;
+        for(const {spec,item:x} of matches){
+            const before=desc(x),oldExercise=x.exerciseId,oldBasis=x.basis;
+            const oldMeta=JSON.stringify([x.exerciseId,x.name,x.deviceId,x.deviceName,x.locationId,x.locationName,x.basis,x.sets.map(v=>v.basis)]);
+            x.exerciseId=spec.to.id;
+            if(spec.label)x.name=spec.label;else if(oldExercise!==x.exerciseId)x.name=spec.to.name;
+            // An unresolved device is not permission to erase a more recent, valid confirmation.
+            const actualDevice=spec.dev??data.devices.find(d=>d.id===x.deviceId&&d.locationId===loc.id&&M.selectableDevice(d)&&d.exerciseIds.includes(x.exerciseId));
+            x.deviceId=actualDevice?.id??null;x.deviceName=actualDevice?.name??'';x.deviceOptOut=false;
+            x.locationId=loc.id;x.locationName=loc.name;
+            if(spec.b!==null){x.basis=spec.b;x.sets.forEach(v=>v.basis=spec.b);}
+            const after=desc(x);
+            const newMeta=JSON.stringify([x.exerciseId,x.name,x.deviceId,x.deviceName,x.locationId,x.locationName,x.basis,x.sets.map(v=>v.basis)]);
+            if(oldMeta===newMeta)continue;
+            (next.deviations??=[]).push({id:M.id(),at:M.now(),kind:oldExercise===x.exerciseId?'correction':'exercise',itemId:x.id,plannedItemId:x.plannedItemId,exerciseId:x.exerciseId,from:before,to:after,reason:'correction',note:'Bestätigte Zuordnung aus Trainingsbericht; Satzwerte und Rohwerte unverändert.'+(oldBasis!==x.basis?' Gewichtsbezugsart korrigiert, keine Umrechnung.':'')});
+            count++;
+        }
+        if(next.items.some(x=>x.locationId!==loc.id)&&next.locationId!==loc.id){warnings.push(M.dateDE(when)+' · '+unit+': nicht alle Standorte bestätigt.');continue;}
+        if(count||next.locationId!==loc.id){
+            next.locationId=loc.id;next.locationName=loc.name;next.updated=M.now();
+            data.sessions[data.sessions.findIndex(x=>x.id===s.id)]=next;
+            changes.push({date:when,unit,count,items:matches.map(({item})=>item.name+' · '+(item.deviceName||'Gerät offen')+' · '+M.TYPES[item.basis])});
+        }
+    }
+    return changes;
+}
+// A v1 setup remains additive. V2 explicitly refreshes selected reference metadata,
+// archives obsolete placeholders and optionally applies confirmed metadata corrections.
 export function prepareSetup(file,original){
-    if(!file||file.format!=='TrainingLogSetup'||file.version!==1)err('Ungültige Standortdatei.');
-    if(Object.keys(file).some(k=>!['format','version','name','locations','exercises','devices'].includes(k)))err('Standortdatei enthält unerlaubte Daten.');
+    if(!file||file.format!=='TrainingLogSetup'||![1,2].includes(file.version))err('Ungültige Standortdatei.');
+    const revision=file.version===2,allowed=['format','version','name','locations','exercises','devices',...(revision?['retireDevices','corrections']:[])];
+    if(Object.keys(file).some(k=>!allowed.includes(k)))err('Standortdatei enthält unerlaubte Daten.');
     const data=M.clone(original);
-    const {warnings}=prepareCatalog(file,data,true);
+    const {get,warnings}=prepareCatalog(file,data,true,revision);
+    if(revision)for(const r of list(file.retireDevices??[],'Historische Geräte',100)){
+        if(!r||Object.keys(r).some(k=>!['id','location','reason'].includes(k)))err('Ungültige Gerätearchivierung.');
+        const ref=key(r.id,'Geräte-ID'),loc=get('locations',r.location,false);
+        const d=findUnique(data.devices,x=>x.id===ref||x.coachKey===ref,ref);
+        if(!d)continue;
+        if(d.locationId!==loc.id)err('Historisches Gerät gehört zu anderem Standort.');
+        d.archived=true;d.archiveReason=text(r.reason,'Archivgrund',1000);
+    }
+    const corrections=revision?prepareCorrections(file,data,get,warnings):[];
     M.validateBackup(M.backup(data));
     const entries=[];
-    for(const k of ['locations','exercises','devices'])for(const r of data[k])if(!same(original[k].find(v=>v.id===r.id),r))entries.push([k,r]);
-    return {data,entries,info:{setup:true,name:text(file.name,'Name',160),count:entries.length,locations:data.locations.length,devices:data.devices.length,conflicts:warnings}};
+    for(const k of ['locations','exercises','devices','sessions'])for(const r of data[k])if(!same(original[k].find(v=>v.id===r.id),r))entries.push([k,r]);
+    return {data,entries,info:{setup:true,revision,name:text(file.name,'Name',160),count:entries.filter(([k])=>k!=='sessions').length,locations:data.locations.length,devices:data.devices.filter(M.selectableDevice).length,archived:data.devices.filter(d=>d.archived).length,corrections,conflicts:warnings}};
 }
 export const prepareImport=(file,data)=>file?.format==='TrainingLogSetup'?prepareSetup(file,data):preparePlan(file,data);
 export function preparePlan(file, original) {
@@ -162,7 +256,7 @@ export function preparePlan(file, original) {
     return {data,entries,info};
 }
 export function coachSpec(data) {
-    const catalog=Object.fromEntries(['exercises','locations','devices'].map(k=>[k,data[k].map(r=>({id:r.coachKey||r.id,name:r.name,...(k==='devices'?{location:data.locations.find(l=>l.id===r.locationId)?.coachKey||r.locationId,basis:r.basis,...(r.targetGroup?{targetGroup:r.targetGroup}:{}),exercises:r.exerciseIds.map(id=>data.exercises.find(e=>e.id===id)?.coachKey||id)}:{})}))]));
+    const catalog=Object.fromEntries(['exercises','locations','devices'].map(k=>[k,data[k].filter(r=>k!=='devices'||M.selectableDevice(r)).map(r=>({id:r.coachKey||r.id,name:r.name,...(k==='devices'?{location:data.locations.find(l=>l.id===r.locationId)?.coachKey||r.locationId,basis:r.basis,...(r.targetGroup?{targetGroup:r.targetGroup}:{}),exercises:r.exerciseIds.map(id=>data.exercises.find(e=>e.id===id)?.coachKey||id)}:{})}))]));
     const example={format:'TrainingLogPlan',version:1,id:'2027-W01-r1',name:'Wochenplan',from:'2027-01-04',to:'2027-01-10',exercises:[{id:'beispiel-uebung',name:'Übungsname'}],units:M.UNITS.map((name,i)=>({name,hint:'',items:i===0?[{exercise:'beispiel-uebung',basis:'total',rest:'2–3 min',hint:'',sets:[{weight:'35–37,5',reps:'8–12',rir:'2–3'}]}]:[]}))};
     return 'Erstelle mir ab jetzt pro Woche ausschließlich eine herunterladbare JSON-Trainingsplandatei nach diesem Format (keine PDF, kein vollständiges Backup). Fülle alle sechs Einheiten mit den besprochenen Übungen und jeweils EINEM Objekt pro geplantem Satz. Leere Listen nur bei tatsächlich nicht geplanten Einheiten. Keine tatsächlichen Leistungen in den Plan schreiben. Verwende eindeutige neue Plan-ID je Revision, lokale ISO-Daten, Gewicht als Zahl oder Bereich, Wdh. und RIR als Text (z. B. 2–3 oder 3+), fehlende Gewichtsempfehlung null. Gewichtsbezugsarten: '+Object.entries(M.TYPES).map(([k,v])=>k+'='+v).join('; ')+'. Verwende existierende Übungs- und Geräte-IDs unverändert, auch bei Namensänderungen. Bei neuen Übungen ergänze exercises mit id und name; Geräte und Standorte nur bei eindeutig bestätigten Zuordnungen. Optionale Felder je Übung: label, deviceLabel (geplante Gerätebezeichnung), device (Geräte-ID), location (Standort-ID). Bei unbekanntem Gerät device weglassen; keine Geräte oder Gewichtsbezüge erfinden. Coach-Ziele für vergleichbare Geräte gelten als Orientierung; tatsächliche Leistungen der Standorte getrennt halten. Neue Geräte: devices=[{id,name,location,basis,exercises:[Übungs-ID],manufacturer,model,note}], neue Standorte: locations=[{id,name,chain}]. Optionale Einheitshinweise in hint, Satzpausen in rest. Die Werte im Beispiel sind rein fiktiv, NICHT übernehmen.\n\nBeispielformat:\n'+JSON.stringify(example,null,2)+'\n\nMeine vorhandenen IDs (verwende diese):\n'+JSON.stringify(catalog,null,2);
 }

@@ -67,43 +67,50 @@ export const set = (t = target(), basis = 'total', origin = 'extra') => ({ id: i
 export const status = (s, basis) => s.skipped ? 'Ausgelassen' : Object.values(s.raw || {}).some((v) => v !== '' && v != null) && ['weight', 'reps', 'rir'].some(k => !parseActual(k, s.raw?.[k] ?? '').valid || legacyUnrecorded(k, s.raw?.[k] ?? '', s[k])) ? 'Unvollständig' : s.reps != null && s.rir != null && (s.weight != null || basis === 'none') ? 'Dokumentiert' : [s.weight, s.reps, s.rir].some(v => v != null) || Object.values(s.raw || {}).some(Boolean) ? 'Unvollständig' : 'Geplant / nicht dokumentiert';
 export const seed = () => ({ plans: [{ id: 'main', name: 'Mein Trainingsplan' }], templates: UNITS.map((name, i) => ({ id: 'unit-' + i, planId: 'main', name, items: [] })), exercises: [], locations: [], devices: [], sessions: [], scales: [], weights: [], notes: [], settings: [{ id: 'prefs', lastBackup: null }] });
 // A known device is reused only at the identical location and for the identical exercise.
-export function preferredDevice(data, exerciseId, locationId, plannedDeviceId = null) {
-    if (!locationId) return null;
-    const valid = d => d && d.locationId === locationId && d.exerciseIds.includes(exerciseId);
-    const explicit = data.devices.find(d => d.id === plannedDeviceId);
-    if (valid(explicit)) return explicit;
-    for (const s of [...data.sessions].filter(s => s.state === 'done').sort((a,b) => b.date.localeCompare(a.date) || b.created.localeCompare(a.created))) {
-        for (const x of s.items) {
-            if (x.exerciseId !== exerciseId || x.locationId !== locationId || x.skipped || !x.sets.some(v => !v.skipped && [v.weight,v.reps,v.rir].some(n => n != null))) continue;
-            const d = data.devices.find(d => d.id === x.deviceId);
-            if (valid(d)) return d;
+// Retired placeholders stay resolvable in history but never become a fresh default.
+export const selectableDevice=d=>!!d&&!d.archived;
+function recentDevice(data,exerciseId,locationId,candidates){
+    const allowed=new Map(candidates.map(d=>[d.id,d]));
+    for(const s of [...data.sessions].filter(s=>s.state==='done').sort((a,b)=>b.date.localeCompare(a.date)||b.created.localeCompare(a.created))){
+        for(const x of s.items){
+            if(x.exerciseId!==exerciseId||x.locationId!==locationId||x.skipped||!x.sets.some(v=>!v.skipped&&[v.weight,v.reps,v.rir].some(n=>n!=null)))continue;
+            if(allowed.has(x.deviceId))return allowed.get(x.deviceId);
         }
     }
-    const candidates = data.devices.filter(d => valid(d));
-    return candidates.length === 1 ? candidates[0] : null;
+    return null;
 }
-// Coach targets may travel between explicitly grouped comparable equipment.
- // Performance history never uses these groups.
-const equipmentKey = v => String(v ?? '').normalize('NFC').toLocaleLowerCase('de').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
-const matchesLabel = (d,label) => !!label && [d.name,...(d.planLabels||[])].some(n=>equipmentKey(n)===equipmentKey(label));
-export function plannedDevice(p, data, locationId, reuse=true) {
+export function preferredDevice(data,exerciseId,locationId,plannedDeviceId=null){
+    if(!locationId)return null;
+    const candidates=data.devices.filter(d=>selectableDevice(d)&&d.locationId===locationId&&d.exerciseIds.includes(exerciseId));
+    return candidates.find(d=>d.id===plannedDeviceId)||recentDevice(data,exerciseId,locationId,candidates)||(candidates.length===1?candidates[0]:null);
+}
+// Selection aliases describe a plausible choice, not equivalent weight targets.
+const equipmentKey=v=>String(v??'').normalize('NFC').toLocaleLowerCase('de').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+const matchesLabel=(d,label)=>!!label&&[d.name,...(d.planLabels||[])].some(n=>equipmentKey(n)===equipmentKey(label));
+const matchesSelection=(d,p,source)=>!!(source?.targetGroup&&(d.selectionGroups||[]).includes(source.targetGroup))||
+    [p?.deviceLabel,source?.name,...(source?.planLabels||[])].filter(Boolean).some(label=>(d.selectionLabels||[]).some(n=>equipmentKey(n)===equipmentKey(label)));
+export function plannedDevice(p,data,locationId,reuse=true){
     if(!p||!locationId)return null;
-    const valid=d=>d.locationId===locationId&&d.exerciseIds.includes(p.exerciseId);
+    const valid=d=>selectableDevice(d)&&d.locationId===locationId&&d.exerciseIds.includes(p.exerciseId);
     const exact=data.devices.find(d=>d.id===p.deviceId&&valid(d));
     if(exact)return exact;
     if(!reuse)return null;
     const candidates=data.devices.filter(valid);
-    const source=data.devices.find(d=>d.id===p.deviceId);
-    const group=source?.targetGroup;
-    const matching=candidates.filter(d=>d.basis===p.basis && (group?d.targetGroup===group:!p.deviceId&&p.deviceLabel?matchesLabel(d,p.deviceLabel):!p.deviceId&&!p.deviceLabel));
-    if(matching.length===1)return matching[0];
-    if(group){const comparable=candidates.filter(d=>d.targetGroup===group);if(comparable.length===1)return comparable[0];}
-    if(!p.deviceId&&!p.deviceLabel) {
-        const d=preferredDevice(data,p.exerciseId,locationId);
-        if(d && (p.basis==='unknown'||d.basis===p.basis))return d;
+    const source=data.devices.find(d=>d.id===p.deviceId),group=source?.targetGroup;
+    const choose=list=>list.length===1?list[0]:recentDevice(data,p.exerciseId,locationId,list);
+    const exactType=candidates.filter(d=>group?d.targetGroup===group:!p.deviceId&&p.deviceLabel?matchesLabel(d,p.deviceLabel):false);
+    if(exactType.length)return choose(exactType);
+    if(p.deviceId||p.deviceLabel){
+        const alternatives=candidates.filter(d=>matchesSelection(d,p,source));
+        return choose(alternatives);
     }
-    // A label can also identify an explicitly named device with an unconfirmed basis.
-    if(!p.deviceId&&p.deviceLabel){const byLabel=candidates.filter(d=>matchesLabel(d,p.deviceLabel));if(byLabel.length===1)return byLabel[0];}
+    if(!p.deviceId&&!p.deviceLabel){
+        const matching=candidates.filter(d=>d.basis===p.basis);
+        if(matching.length===1)return matching[0];
+        if(matching.length>1)return choose(matching);
+        if(p.basis==='none')return null;
+        return preferredDevice(data,p.exerciseId,locationId);
+    }
     return null;
 }
 export function snapshot(t, data, locationId = null, reuse = true) {
@@ -124,6 +131,68 @@ export const REASONS = { busy:'Gerät besetzt', unavailable:'Gerät / Übung nic
 export const planItem = (session,x) => session.planSnapshot.items.find(p=>p.id===x.plannedItemId);
 export const hasWork = x => x.sets.some(v=>v.skipped || status(v,v.basis)!=='Geplant / nicht dokumentiert');
 export const pendingSets = x => x.sets.filter(v=>!v.skipped && status(v,v.basis)==='Geplant / nicht dokumentiert');
+// A location is selected once per new session. Existing historical assignments are never guessed.
+const actualPlan=(s,x)=>{
+    const p=planItem(s,x);
+    return p?.exerciseId===x.exerciseId?p:{exerciseId:x.exerciseId,basis:x.basis,deviceId:null,deviceLabel:''};
+};
+function setOpenDevice(x,d){
+    x.deviceId=d?.id??null;x.deviceName=d?.name??'';
+    if(d){x.basis=d.basis;x.sets.forEach(v=>v.basis=d.basis);}
+}
+export function autoAssignOpenDevices(s,data){
+    if(s.state!=='active'||!s.locationId)return 0;
+    const loc=data.locations.find(l=>l.id===s.locationId);if(!loc)return 0;
+    let changed=0;
+    for(const x of s.items){
+        if(x.skipped||hasWork(x))continue;
+        let change=false;
+        if(x.locationId!==loc.id){x.locationId=loc.id;x.locationName=loc.name;setOpenDevice(x,null);x.deviceOptOut=false;change=true;}
+        const current=data.devices.find(d=>d.id===x.deviceId);
+        if(current&&(!selectableDevice(current)||current.locationId!==loc.id||!current.exerciseIds.includes(x.exerciseId))){setOpenDevice(x,null);x.deviceOptOut=false;change=true;}
+        else if(current&&current.name!==x.deviceName){setOpenDevice(x,current);change=true;}
+        if(!x.deviceId&&!x.deviceOptOut){
+            const d=plannedDevice(actualPlan(s,x),data,loc.id);
+            if(d){setOpenDevice(x,d);change=true;}
+        }
+        if(change)changed++;
+    }
+    if(changed)s.updated=now();
+    return changed;
+}
+// The user can confirm missing equipment for already entered sets in one dialog.
+// These proposals do not change any records until confirmed.
+export function missingDeviceSuggestions(s,data){
+    if(s.state==='skipped'||!s.locationId||!data.locations.some(l=>l.id===s.locationId))return [];
+    return s.items.flatMap(x=>{
+        if(x.skipped||x.deviceId||!hasWork(x)||x.basis==='none'||x.locationId&&x.locationId!==s.locationId)return [];
+        const d=plannedDevice(actualPlan(s,x),data,s.locationId);
+        return d?[{itemId:x.id,deviceId:d.id,exerciseName:x.name,deviceName:d.name}]:[];
+    });
+}
+export function confirmMissingDevice(s,itemId,d,data){
+    const x=s.items.find(x=>x.id===itemId);
+    if(!x||x.deviceId||!s.locationId||!d||d.locationId!==s.locationId||x.locationId&&x.locationId!==s.locationId||!data.locations.some(l=>l.id===s.locationId)||!d.exerciseIds.includes(x.exerciseId))throw Error('Gerätezuordnung ist nicht mehr eindeutig.');
+    x.locationId=s.locationId;x.locationName=data.locations.find(l=>l.id===s.locationId).name;
+    x.deviceId=d.id;x.deviceName=d.name;x.deviceOptOut=false;
+    // Do not change any actual value, raw text, status, target or weight basis.
+    appendDeviation(s,x,'correction','Gerät nicht angegeben',d.name,'correction','Tatsächlich verwendetes Gerät nachträglich bestätigt.');
+    s.updated=now();
+}
+export function correctSessionLocation(s,locationId,data,{confirmed=false}={}){
+    const loc=data.locations.find(l=>l.id===locationId);if(!loc)throw Error('Bitte einen Trainingsstandort auswählen.');
+    if(s.locationId===locationId&&s.items.every(x=>x.locationId===locationId))return 0;
+    if(hasSessionInput(s)&&!confirmed)throw Error('Standortkorrektur für bereits dokumentierte Sätze bestätigen.');
+    s.locationId=loc.id;s.locationName=loc.name;
+    for(const x of s.items){
+        const d=data.devices.find(d=>d.id===x.deviceId&&d.locationId===loc.id);
+        x.locationId=loc.id;x.locationName=loc.name;
+        if(!d){x.deviceId=null;x.deviceName='';x.deviceOptOut=false;}
+        // Preserve recorded and skipped sets, including their original weight basis.
+    }
+    s.updated=now();
+    return autoAssignOpenDevices(s,data);
+}
 export function targetScope(session,x,basis=x.basis,devices=[]) {
     const p=planItem(session,x);
     if(!p||p.exerciseId!==x.exerciseId)return 'replacement';
@@ -149,6 +218,7 @@ export function deviceReasonRequired(session,x,d,devices=[]) {
     if(d&&(!p.deviceId&&matchesLabel(d,p.deviceLabel)||p.deviceId===d.id))return false;
     const source=devices.find(v=>v.id===p.deviceId);
     if(d&&source?.targetGroup&&source.targetGroup===d.targetGroup)return false;
+    if(d&&d.exerciseIds.includes(x.exerciseId)&&matchesSelection(d,p,source))return false;
     return !!p.deviceId||!!p.deviceLabel;
 }
 function validateReason(reason,note) {
@@ -180,8 +250,8 @@ export function changeDevice(s,i,d,{reason=null,note='',correction=false,devices
     if(required)validateReason(reason,note);
     if(hasWork(x)&&!correction)i=splitPending(s,i);
     x=s.items[i];
-    x.deviceId=d?.id??null;x.deviceName=d?.name??'';
-    if(d){x.basis=d.basis;x.sets.forEach(v=>v.basis=d.basis);}
+    x.deviceId=d?.id??null;x.deviceName=d?.name??'';x.deviceOptOut=!d;
+    if(d){x.basis=d.basis;x.sets.forEach(v=>{if(!correction||(!v.skipped&&status(v,v.basis)==='Geplant / nicht dokumentiert'))v.basis=d.basis;});}
     if(required)appendDeviation(s,x,correction?'correction':'device',before,equipmentLabel(x),reason,note);
     return i;
 }
@@ -192,7 +262,7 @@ export function substituteExercise(s,i,e,{reason,note=''}={}) {
     const before=x.name+(x.deviceName?' ('+x.deviceName+')':'');
     if(hasWork(x))i=splitPending(s,i);
     x=s.items[i];const p=planItem(s,x);
-    x.exerciseId=e.id;x.name=e.name;x.deviceId=null;x.deviceName='';x.basis='unknown';x.skipped=false;
+    x.exerciseId=e.id;x.name=e.name;x.deviceId=null;x.deviceName='';x.deviceOptOut=false;x.basis='unknown';x.skipped=false;
     x.hint=p?.exerciseId===e.id?p.hint||'':'';x.rest=p?.exerciseId===e.id?p.rest||'':'';
     x.sets.forEach(v=>v.basis='unknown');
     appendDeviation(s,x,'exercise',before,e.name,reason,note);
@@ -240,7 +310,7 @@ export function reportIssues(data, from, to) {
             const relevant = x.sets.some(v => !v.skipped);
             if (!x.sets.length) add(s,i,null,x.name + ': keine Sätze','exercise');
             if (relevant && !x.deviceId && x.sets.some(v=>!v.skipped && v.basis!=='none')) add(s,i,null,x.name + ': Gerät nicht angegeben','device');
-            if (relevant && !x.locationId && s.locationId) add(s,i,null,x.name + ': Standort fehlt','device');
+            if (relevant && !x.locationId && s.locationId) add(s,i,null,x.name + ': Standort fehlt','location');
             const groupUnknown=x.basis==='unknown'&&x.sets.some(v=>!v.skipped)&&x.sets.filter(v=>!v.skipped).every(v=>v.basis==='unknown');
             if(groupUnknown)add(s,i,null,x.name + ': Gewichtsbezugsart fehlt','device');
             x.sets.forEach((v,j) => {
@@ -327,6 +397,10 @@ export function validateBackup(b) {
         fields(r, ['manufacturer', 'model', 'note']);
         if(r.targetGroup!=null)check(text(r.targetGroup)&&r.targetGroup.length<=160,'Coach-Gerätegruppe');
         if(r.planLabels!=null)check(Array.isArray(r.planLabels)&&r.planLabels.every(v=>text(v)&&v.length<=160),'Geräte-Planbezeichnungen');
+        for(const k of ['selectionLabels','selectionGroups'])if(r[k]!=null)check(Array.isArray(r[k])&&r[k].every(v=>text(v)&&v.length<=160),'Geräte-Auswahlbezeichnungen');
+        if(r.archived!=null)check(typeof r.archived==='boolean','Gerätestatus');
+        if(r.archiveReason!=null)check(text(r.archiveReason)&&r.archiveReason.length<=1000,'Gerätearchiv');
+        if(r.catalogNote!=null)check(text(r.catalogNote)&&r.catalogNote.length<=10000,'Inventarnotiz');
         check(Array.isArray(r.exerciseIds), 'Geräteübungen');
         for (const e of r.exerciseIds)
             rel('exercises', e);
@@ -371,6 +445,7 @@ export function validateBackup(b) {
             fields(x, ['locationName', 'deviceName', 'hint', 'note']); for(const k of ['rest','plannedDevice'])archiveText(x,k); if(x.plannedBasis!=null)basis(x.plannedBasis);
             basis(x.basis);
             check(typeof x.skipped === 'boolean', 'Übungsstatus');
+            if(x.deviceOptOut!=null)check(typeof x.deviceOptOut==='boolean','Geräteauswahl');
             ids(x.sets);
             for (const s of x.sets) {
                 tar(s.target);
