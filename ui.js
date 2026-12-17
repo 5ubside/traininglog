@@ -1,8 +1,9 @@
 import * as M from './model.js';
 import * as DB from './db.js';
+import { preparePlan, coachSpec } from './plan-import.js';
 const $ = s => document.querySelector(s), main = $('#main'), save = $('#save');
 let db, data, tab = 'Training', sessionId = null, planId = null, selectedDay = M.day(), filters = {}, period = M.range('current'), queue = Promise.resolve(), pending = 0, failed = new Map(), sequence = 0, busy = false, prepared = null, offline = false;
-let toastTimer;
+let toastTimer, openOverride = null, importFile = null, importPreview = null, importError = '', reportReview = false, focusIssue = null;
 function el(tag, props = {}, ...children) { const n = document.createElement(tag); for (const [k, v] of Object.entries(props)) {
     if (v == null)
         continue;
@@ -33,8 +34,8 @@ function persistMany(entries) { const copies = entries.map(([k, v]) => [k, M.clo
         a.push(v);
     else
         a[i] = v;
-} const key = entries.map(([k, v]) => k + ':' + v.id).sort().join('|'); const seq = ++sequence; pending++; updateSave(); const task = DB.putMany(db, copies).then(() => { if ((failed.get(key)?.seq ?? 0) <= seq)
-    failed.delete(key); }).catch(e => { failed.set(key, { key, entries: copies, seq }); toast('Speicherfehler: ' + e.message); }).finally(() => { pending--; updateSave(); }); queue = Promise.all([queue, task]).then(() => { }); return task; }
+} const key = entries.map(([k, v]) => k + ':' + v.id).sort().join('|'); const seq = ++sequence; pending++; updateSave(); const task = queue.then(() => DB.putMany(db, copies)).then(() => { if ((failed.get(key)?.seq ?? 0) <= seq)
+    failed.delete(key); }).catch(e => { failed.set(key, { key, entries: copies, seq }); toast('Speicherfehler: ' + e.message); }).finally(() => { pending--; updateSave(); }); queue = task; return task; }
 function persist(k, v) { return persistMany([[k, v]]); }
 function del(k, v) { if (!confirm('Diesen Eintrag wirklich löschen?'))
     return; return action(async () => { await DB.remove(db, k, v.id); data[k] = data[k].filter(r => r.id !== v.id); render(); }); }
@@ -73,6 +74,81 @@ function select(label, value, options, fn, empty = true) { const n = el('select'
     n.append(el('option', { value: '' }, 'Nicht angegeben')); for (const [v, t] of options)
     n.append(el('option', { value: v }, t)); n.value = value ?? ''; return el('label', {}, label, n); }
 function note(label, value, fn) { return el('label', {}, label, el('textarea', { 'aria-label': label, placeholder: 'Optional', oninput: e => fn(e.target.value) }, value || '')); }
+let activeDialog=null;
+function modal(titleText, content, configure) {
+    if(activeDialog)return;
+    const dialog=el('dialog',{class:'sheet','aria-label':titleText},div('sheet-grip'),el('h2',{},titleText),content);
+    const previous=document.activeElement;
+    activeDialog=dialog;
+    let closed=false;
+    const close=(restore=true)=>{
+        if(closed)return;closed=true;activeDialog=null;
+        if(dialog.open&&dialog.close)dialog.close();
+        dialog.remove();
+        if(restore&&previous?.isConnected)previous.focus?.({preventScroll:true});
+    };
+    dialog.addEventListener('cancel',e=>{e.preventDefault();close();});
+    dialog.addEventListener('close',()=>close());
+    document.body.append(dialog);
+    if(dialog.showModal)dialog.showModal();else dialog.setAttribute('open','');
+    configure(close,dialog);
+}
+function reasonFields(){
+    let reason=null,comment='';
+    const choices=div('reason-options');
+    const buttons=Object.entries(M.REASONS).map(([v,label])=>{
+        const b=button(label,()=>{reason=v;buttons.forEach(([key,node])=>node.setAttribute('aria-pressed',String(key===v)));},'reason-choice');
+        b.setAttribute('aria-pressed','false');return [v,b];
+    });
+    choices.append(...buttons.map(x=>x[1]));
+    return {nodes:[p('Grund auswählen (erforderlich)'),choices,note('Weitere Anmerkung', '', v=>comment=v)],get(){
+        if(!reason){toast('Bitte zuerst einen Grund auswählen.');return null;}
+        return {reason,note:comment};
+    }};
+}
+function askReason(titleText,description,onApply,{extra=[],applyText='Übernehmen',makeOptions=()=>({})}={}){
+    const reason=reasonFields(),error=el('p',{class:'error','aria-live':'polite'});
+    const content=div('sheet-content',p(description),extra,...reason.nodes,error);
+    modal(titleText,content,close=>{
+        content.append(button(applyText,()=>{
+            const r=reason.get();if(!r){error.textContent='Bitte einen Grund auswählen.';return;}
+            try{onApply({...r,...makeOptions()});close(false);}catch(e){error.textContent=e.message;}
+        },'primary full'),button('Abbrechen',()=>close(),'full subtle'));
+    });
+}
+function makeWheel(label,min,max,initial,display,onChange) {
+    let value=initial,highlighted=null;
+    const list=div('number-wheel'),readout=el('span',{class:'wheel-value','aria-live':'polite'},display(value));
+    list.setAttribute('role','spinbutton');list.setAttribute('aria-label',label);list.setAttribute('aria-valuemin',min);list.setAttribute('aria-valuemax',max);list.setAttribute('tabindex','0');
+    const rows=[];
+    function update(v,scroll=false){
+        v=Math.max(min,Math.min(max,Math.round(v)));
+        value=v;readout.textContent=display(v);list.setAttribute('aria-valuenow',v);list.setAttribute('aria-valuetext',display(v));
+        if(highlighted!==v){if(highlighted!=null)rows[highlighted-min]?.setAttribute('aria-pressed','false');rows[v-min]?.setAttribute('aria-pressed','true');highlighted=v;}
+        if(scroll)list.scrollTop=(v-min)*44;onChange(v);
+    }
+    for(let i=min;i<=max;i++){const b=button(display(i),()=>update(i,true),'wheel-option');b.setAttribute('tabindex','-1');b.setAttribute('aria-pressed','false');rows.push(b);}
+    list.append(...rows);
+    list.addEventListener('scroll',()=>update(min+Math.round(list.scrollTop/44)));
+    list.addEventListener('keydown',e=>{if(['ArrowUp','ArrowDown','Home','End'].includes(e.key)){e.preventDefault();update(e.key==='Home'?min:e.key==='End'?max:value+(e.key==='ArrowDown'?1:-1),true);}});
+    return {node:div('wheel-column',el('small',{},label),div('wheel-frame',list),readout),
+        init:()=>update(value,true),read:()=>Math.max(min,Math.min(max,min+Math.round(list.scrollTop/44)))};
+}
+function openNumberWheel(kind,actual,suggestion,onApply,onManual) {
+    const parts=M.wheelParts(kind,actual,suggestion),unit=kind==='weight'?'kg':'Wdh.';
+    let whole=parts.whole,fraction=parts.fraction;
+    const preview=el('div',{class:'wheel-preview'},M.fmt(whole+fraction/parts.scale)+' '+unit);
+    const draw=()=>preview.textContent=M.fmt(whole+fraction/parts.scale)+' '+unit;
+    const a=makeWheel(kind==='weight'?'Ganze kg':'Ganze Wdh.',parts.min,parts.max,whole,String,v=>{whole=v;draw();});
+    const b=makeWheel(kind==='weight'?'Nachkommastelle':'Halbe Wdh.',0,parts.scale-1,fraction,v=>'0,'+(kind==='weight'?v:v*5),v=>{fraction=v;draw();});
+    const content=div('sheet-content',preview,div('wheel-grid',a.node,b.node),!parts.exact?p('Der bisherige Wert hat mehr Genauigkeit als das Zahlenrad. Für die exakte Eingabe bitte die Tastatur verwenden.','warning'):null,
+        actual==null?p('Erst mit „Wert übernehmen“ wird der Wert gespeichert.'):null);
+    modal(kind==='weight'?'Gewicht eingeben':'Wiederholungen eingeben',content,close=>{
+        a.init();b.init();
+        content.append(button('Wert übernehmen',()=>{const v=a.read()+b.read()/parts.scale;close(false);onApply(v);},'primary full'),
+            button('Mit Tastatur eingeben',()=>{close(false);onManual();},'full'),button('Abbrechen',()=>close(),'full subtle'));
+    });
+}
 const displayDate = s => M.dateDE(s);
 function changeTab(t) { tab = t; sessionId = null; planId = null; render(); window.scrollTo(0, 0); }
 function render() { if (!data)
@@ -84,22 +160,52 @@ function render() { if (!data)
         sessionId = null;
 } if (!v)
     v = ({ Training: home, Trainingsplan: plans, Verlauf: history, Bericht: reports, Einstellungen: settings, Zusatzinformationen: additional }[tab])(); main.append(...v.flat(Infinity).filter(Boolean)); }
-function openSession(s) { sessionId = s.id; render(); window.scrollTo(0, 0); }
-function home() { const a = active(); return [...title('Training', 'Wähle deine nächste Einheit.'), a ? card(div('pill', 'TRAINING BEGONNEN'), h(a.name), p(displayDate(a.date)), button('Training fortsetzen', () => openSession(a), 'primary full')) : null, div('grid', data.templates.map(t => { const last = data.sessions.filter(s => s.templateId === t.id && s.state === 'done').sort((a, b) => b.date.localeCompare(a.date))[0]; return el('button', { class: 'unit', disabled: !!a, onclick: () => action(async () => { if (!t.items.length) {
-            tab = 'Trainingsplan';
-            planId = t.id;
-            render();
-            toast('Bitte zuerst Übungen hinzufügen.');
-            return;
-        } const s = await DB.start(db, M.snapshot(t, data, data.locations.length === 1 ? data.locations[0].id : (() => { const locs = [...new Set(t.items.map(x => x.locationId ?? lookup('devices', x.deviceId)?.locationId).filter(Boolean))]; return locs.length === 1 ? locs[0] : null; })())); if (!lookup('sessions', s.id))
-            data.sessions.push(s); openSession(s); }) }, el('strong', {}, t.name), el('small', {}, `${t.items.length} Übungen · ${t.items.reduce((n, x) => n + x.sets.length, 0)} Sätze`), el('small', {}, last ? 'Letztes: ' + displayDate(last.date) : 'Noch nicht trainiert')); })), card(h('Zusatzinformationen'), p('Tagesnotizen und weitere Anmerkungen zentral erfassen.'), button('Zusatzinformationen öffnen', () => changeTab('Zusatzinformationen'), 'full')), daily()]; }
-function daily() { const weights = data.weights.filter(w => w.date === selectedDay); let wDraft = '', scaleDraft = null, nDraft = ''; return card(h('Tagesprotokoll'), input('Datum', selectedDay, v => { if (v) {
+function openSession(s, issue = null) {
+    sessionId = s.id; focusIssue = issue; render();
+    if (issue) {
+        const node = issue.exerciseIndex == null ? document.querySelector(issue.field === 'finish' ? '#finish-training' : '#training-location') :
+            document.querySelector('[data-exercise="'+issue.exerciseIndex+'"]');
+        const target = issue.setIndex == null ? node : node?.querySelector('[data-set="'+issue.setIndex+'"]');
+        const field = ['weight','reps','rir'].includes(issue.field) ? target?.querySelector('[data-field="'+issue.field+'"]') : issue.field==='basis'?target?.querySelector('select'):null;
+        (field || target || node)?.scrollIntoView({block:'center'});
+        if(field) field.focus({preventScroll:true});
+    } else window.scrollTo(0, 0);
+    focusIssue = null;
+}
+function currentPlan() { return lookup('plans',data.settings[0].activePlanId); }
+function planSubtitle() { const p=currentPlan();return p? M.dateDE(p.from)+' – '+M.dateDE(p.to):'Aktueller Trainingsplan'; }
+function defaultLocation() {
+    const saved=data.settings[0].lastLocationId;
+    if(lookup('locations',saved)) return saved;
+    if(data.locations.length===1)return data.locations[0].id;
+    const locs=[...new Set(data.templates.flatMap(t=>t.items.map(x=>x.locationId)).filter(Boolean))];
+    return locs.length===1?locs[0]:null;
+}
+function home() {
+    const a=active(), configured=data.templates.some(t=>t.items.length), plan=currentPlan();
+    let location=defaultLocation();
+    const completed=new Set(data.sessions.filter(s=>s.state==='done'&&(!plan||(s.date>=plan.from&&s.date<=plan.to))).map(s=>s.templateId));
+    return [...title('Training', planSubtitle()),
+        a?card(div('eyebrow','AKTIVES TRAINING'),h(a.name),p(displayDate(a.date)+' · '+(a.locationName||'Standort offen')),button('Training fortsetzen',()=>openSession(a),'primary full')):null,
+        !a&&configured?card(select('Trainingsstandort',location,byName('locations'),v=>{location=v;const prefs=data.settings[0];prefs.lastLocationId=v;persist('settings',prefs);}),!data.locations.length?button('Standort anlegen',()=>changeTab('Einstellungen'),'full'):null):null,
+        !configured?card(h('Dein erster Wochenplan'),p('Importiere die Trainingsplandatei deines Coaches. Übungen, Sätze und Vorgaben werden automatisch eingerichtet.'),button('Trainingsplan importieren',()=>changeTab('Trainingsplan'),'primary full')):null,
+        div('grid',data.templates.slice().sort((a,b)=>M.UNITS.indexOf(a.name)-M.UNITS.indexOf(b.name)).map(t=>{
+            const last=data.sessions.filter(s=>s.templateId===t.id&&s.state==='done').sort((a,b)=>b.date.localeCompare(a.date))[0];
+            return el('button',{class:'unit '+(completed.has(t.id)?'unit-done':''),disabled:!!a,onclick:()=>action(async()=>{
+                if(!t.items.length){tab='Trainingsplan';planId=null;render();toast('Bitte zuerst einen Wochenplan importieren.');return;}
+                const s=await DB.start(db,M.snapshot(t,data,location));if(!lookup('sessions',s.id))data.sessions.push(s);openSession(s);
+            })},div('row between',el('strong',{},t.name),completed.has(t.id)?el('span',{class:'green','aria-label':'Diese Woche dokumentiert'},'✓'):null),
+            el('small',{},t.items.length+' Übungen · '+t.items.reduce((n,x)=>n+x.sets.length,0)+' Sätze'),el('small',{},last?'Letztes: '+displayDate(last.date):'Noch nicht trainiert'));
+        })),
+        card(div('row between',h('Zusatzinformationen'),button('Öffnen ›',()=>changeTab('Zusatzinformationen'),'link'))),daily()];
+}
+function daily() { const weights = data.weights.filter(w => w.date === selectedDay); let wDraft = '', scaleDraft = data.weights.slice().sort((a,b)=>b.date.localeCompare(a.date)).find(w=>w.scaleId)?.scaleId ?? (data.scales.length===1?data.scales[0].id:null), nDraft = ''; return card(h('Tagesprotokoll'), input('Datum', selectedDay, v => { if (v) {
     selectedDay = v;
     render();
 } }, { type: 'date' }), ...weights.map(w => card(div('row between', el('strong', {}, M.fmt(w.weight) + ' kg · ' + (w.scaleName || 'Nicht angegeben')), button('Löschen', () => del('weights', w), 'danger')), input('Körpergewicht (kg)', M.fmt(w.weight), (raw, r) => { if (r.valid && r.value > 0) {
     w.weight = r.value;
     persist('weights', w);
-} }, { numeric: true, mode: 'decimal', positive: true }), select('Waage', w.scaleId, byName('scales'), v => { w.scaleId = v; w.scaleName = lookup('scales', v)?.name || ''; persist('weights', w); }), note('Gewichtsnotiz', w.note, v => { w.note = v; persist('weights', w); }))), h('Morgengewicht hinzufügen'), input('Körpergewicht (kg)', '', v => wDraft = v, { mode: 'decimal', numeric: true, positive: true }), select('Waage', null, byName('scales'), v => scaleDraft = v), note('Gewichtsnotiz', '', v => nDraft = v), button('Gewicht speichern', () => { const r = M.parse(wDraft); if (!r.valid || !(r.value > 0)) {
+} }, { numeric: true, mode: 'decimal', positive: true }), select('Waage', w.scaleId, byName('scales'), v => { w.scaleId = v; w.scaleName = lookup('scales', v)?.name || ''; persist('weights', w); }), note('Gewichtsnotiz', w.note, v => { w.note = v; persist('weights', w); }))), h('Morgengewicht hinzufügen'), input('Körpergewicht (kg)', '', v => wDraft = v, { mode: 'decimal', numeric: true, positive: true }), select('Waage', scaleDraft, byName('scales'), v => scaleDraft = v), note('Gewichtsnotiz', '', v => nDraft = v), button('Gewicht speichern', () => { const r = M.parse(wDraft); if (!r.valid || !(r.value > 0)) {
     toast('Bitte gültiges Körpergewicht eingeben.');
     return;
 } const w = { id: M.id(), date: selectedDay, weight: r.value, scaleId: scaleDraft, scaleName: lookup('scales', scaleDraft)?.name || '', note: nDraft }; persist('weights', w); render(); }, 'full'), button('Tagesnotizen / Zusatzinformationen', () => changeTab('Zusatzinformationen'), 'full')); }
@@ -129,8 +235,36 @@ function additional() {
             !dates.length ? p('Noch keine Notizen erfasst.') : null)
     ];
 }
-function plans() { if (!planId)
-    return [...title('Trainingsplan', 'Deine Vorgaben bleiben von der Trainingshistorie getrennt.'), ...data.templates.map(t => card(div('row between', h(t.name), button('Bearbeiten', () => { planId = t.id; render(); })), p(`${t.items.length} Übungen · ${t.items.reduce((n, x) => n + x.sets.length, 0)} Sätze`)))]; const t = lookup('templates', planId); let newName = '', existing = null; const patch = () => persist('templates', t); const add = () => { let e = lookup('exercises', existing), newExercise = false; if (!e && newName.trim()) {
+function importPanel() {
+    const clear=()=>{importFile=null;importPreview=null;importError='';render();};
+    const choose=el('input',{type:'file',accept:'.json,application/json','aria-label':'Trainingsplandatei auswählen',onchange:async e=>{
+        const f=e.target.files[0];if(!f)return;
+        await action(async()=>{
+            try {if(f.size>5*1024*1024)throw Error('Datei zu groß (maximal 5 MB).');
+                const parsed=JSON.parse(await f.text()); importPreview=preparePlan(parsed,data);importFile=parsed;importError='';
+            }catch(err){importFile=null;importPreview=null;importError=err.message;}
+            render();
+        });
+    }});
+    const i=importPreview?.info;
+    return card(h('Wochenplan importieren'),p('JSON-Datei deines Coaches auswählen. Deine bisherigen Trainings, Geräte und Notizen bleiben erhalten.'),choose,
+        importError?p(importError,'error'):null,
+        i?div('import-preview',h(i.name),p(M.dateDE(i.start)+' – '+M.dateDE(i.end)),p(i.count+' Übungen · '+i.setCount+' Arbeitssätze','large-stat'),
+            ...i.units.map(u=>div('row between line-lite',el('strong',{},u.name),el('small',{},u.count+' Übungen · '+u.sets+' Sätze'))),
+            i.sessions||i.weights||i.notes?p('Zusätzlich aus dem Erstimport: '+i.sessions+' Trainings, '+i.weights+' Morgengewichte, '+i.notes+' Tagesnotizen.'):null,
+            ...i.conflicts.map(c=>p(c,'warning')),active()?p('Ein begonnenes Training behält seinen bisherigen Plan.','warning'):null,
+            button('Wochenplan übernehmen',()=>action(async()=>{
+                const result=preparePlan(importFile,data);
+                await DB.putMany(db,result.entries);data=result.data;importFile=null;importPreview=null;importError='';render();toast('Wochenplan gespeichert.');
+            }),'primary full'),button('Abbrechen',clear,'full subtle')):null,
+        el('details',{},el('summary',{},'Dateiformat für deinen Coach'),p('Kopiere diese einmalige Anweisung in deinen Coach-Chat. Sie enthält die aktuellen Übungs- und Geräte-IDs.'),el('textarea',{readonly:'',class:'report','aria-label':'Coach-Importanweisung'},coachSpec(data)),button('Coach-Anweisung kopieren',async()=>{try{await navigator.clipboard.writeText(coachSpec(data));toast('Anweisung kopiert.');}catch{const n=document.querySelector('[aria-label="Coach-Importanweisung"]');n.focus();n.select();toast('Bitte manuell kopieren.');}},'full')));
+}
+function plans() { if (!planId) {
+    const archives=data.plans.filter(p=>p.id.startsWith('week:')).sort((a,b)=>b.from.localeCompare(a.from)||b.importedAt.localeCompare(a.importedAt));
+    return [...title('Trainingsplan',planSubtitle()),importPanel(),...data.templates.map(t=>card(div('row between',h(t.name),button('Bearbeiten',()=>{planId=t.id;render();},'link')),p(t.items.length+' Übungen · '+t.items.reduce((n,x)=>n+x.sets.length,0)+' Sätze'),
+        ...t.items.map(x=>div('row between line-lite',el('span',{},x.label||lookup('exercises',x.exerciseId)?.name||'Übung'),el('small',{},x.sets.length+' Sätze'))))),
+        archives.length?card(h('Planarchiv'),...archives.map(a=>el('details',{},el('summary',{},a.name+' · '+M.dateDE(a.from)),...a.templates.map(t=>div('line-lite',el('strong',{},t.name),...t.items.map(x=>p((x.label||lookup('exercises',x.exerciseId)?.name)+' · '+x.sets.length+' Sätze · '+x.sets.map(y=>M.fmt(y.weight)+' kg / '+y.reps+' / '+y.rir).join(' | ')))))))):null];
+} const t = lookup('templates', planId); let newName = '', existing = null; const patch = () => persist('templates', t); const add = () => { let e = lookup('exercises', existing), newExercise = false; if (!e && newName.trim()) {
     e = data.exercises.find(x => x.name.toLowerCase() === newName.trim().toLowerCase());
     if (!e) {
         e = { id: M.id(), name: newName.trim() };
@@ -160,66 +294,292 @@ else
             render();
             return;
         }
-    } patch(); render(); }), select('Gewichtsbezugsart', x.basis, optsBasis(), v => { x.basis = v; patch(); }, false), note('Planhinweis', x.hint, v => { x.hint = v; patch(); }), ...x.sets.map((s, j) => div('line', div('row between', el('strong', {}, `Satz ${j + 1}`), button('Entfernen', () => { x.sets.splice(j, 1); patch(); render(); }, 'danger')), div('triple', input('Ziel kg', s.weight == null ? '' : M.fmt(s.weight), (raw, r) => { if (r.valid) {
+    } patch(); render(); }), select('Gewichtsbezugsart', x.basis, optsBasis(), v => { x.basis = v; patch(); }, false), input('Satzpause', x.rest || '', v => { x.rest=v; patch(); }), note('Planhinweis', x.hint, v => { x.hint = v; patch(); }), ...x.sets.map((s, j) => div('line', div('row between', el('strong', {}, `Satz ${j + 1}`), button('Entfernen', () => { x.sets.splice(j, 1); patch(); render(); }, 'danger')), div('triple', input('Ziel kg', s.weight == null ? '' : M.fmt(s.weight), (raw, r) => { if (r.valid) {
         s.weight = r.value;
         patch();
     } }, { numeric: true, mode: 'text', parser: M.parseTargetWeight, placeholder: '40–45', errorText: 'Zahl oder aufsteigender Bereich' }), input('Ziel Wdh.', s.reps, v => { s.reps = v; patch(); }, { placeholder: '8–12' }), input('Ziel RIR', s.rir, v => { s.rir = v; patch(); }, { placeholder: '0–2 / 3+' })))), button('+ Plansatz', () => { x.sets.push({ ...M.clone(x.sets.at(-1) || M.target()), id: M.id() }); patch(); render(); }, 'full'))), card(h('Übung hinzufügen'), select('Vorhandene Übung', null, byName('exercises'), v => existing = v), input('Oder neue Übung', '', v => newName = v), button('Übung hinzufügen', add, 'primary full'))]; }
-function sessionView(s) { const patch = () => { s.updated = M.now(); persist('sessions', s); }; const jump = i => { s.cursor = i; patch(); render(); window.scrollTo(0, 0); }; const setLocation = v => { if (s.locationId === v)
-    return; if (s.items.some(x => x.deviceId || x.sets.some(y => [y.weight, y.reps, y.rir].some(z => z != null))) && !confirm('Standort ändern? Gerätezuordnungen werden für alle Übungen zurückgesetzt; vorhandene Satzwerte bleiben erhalten.')) {
-    render();
-    return;
-} s.locationId = v; s.locationName = locName(v); for (const x of s.items) {
-    x.locationId = v;
-    x.locationName = s.locationName;
-    x.deviceId = null;
-    x.deviceName = '';
-} patch(); render(); }; const i = Math.min(s.cursor, Math.max(0, s.items.length - 1)), x = s.items[i]; const total = s.items.reduce((n, x) => n + x.sets.length, 0), logged = s.items.reduce((n, x) => n + x.sets.filter(v => x.skipped || M.status(v, v.basis) !== 'Geplant / nicht dokumentiert').length, 0); const worked = s.items.filter(x => x.skipped || x.sets.some(v => M.status(v, v.basis) !== 'Geplant / nicht dokumentiert')).length; return [button('‹ Übersicht', () => { sessionId = null; render(); }), ...title(s.name, s.state === 'done' ? 'Abgeschlossen · Korrekturmodus' : 'Aktives Training'), div('row between', el('span', { class: 'pill', id: 'exercise-progress' }, `${worked}/${s.items.length} Übungen bearbeitet`), el('small', { id: 'set-progress' }, `${logged}/${total} Sätze bearbeitet`)), div('bar', el('progress', { value: logged, max: Math.max(1, total) })), card(el('details', {}, el('summary', {}, `${displayDate(s.date)} · ${s.locationName || 'Standort wählen'} · Details`), input('Trainingsdatum', s.date, v => { if (v) {
-        s.date = v;
-        patch();
-        render();
-    } }, { type: 'date' }), select('Trainingseinheit', s.templateId, byName('templates'), v => { s.templateId = v; s.name = lookup('templates', v).name; patch(); render(); }, false), select('Trainingsstandort', s.locationId, byName('locations'), setLocation))), x ? card(div('row between', el('span', { class: 'pill' }, `ÜBUNG ${i + 1} / ${s.items.length}`), button(x.skipped ? 'Übung wieder aufnehmen' : 'Übung überspringen', () => { if (!x.skipped && x.sets.some(v => [v.weight, v.reps, v.rir].some(n => n != null)) && !confirm('Übung als übersprungen kennzeichnen? Eingaben bleiben erhalten.'))
-        return; x.skipped = !x.skipped; patch(); render(); })), h(x.name), x.hint ? p(x.hint, 'hint') : null, select('Übung auswählen', String(i), s.items.map((e, j) => [String(j), `${j + 1}. ${e.name}${e.skipped ? ' (übersprungen)' : ''}`]), v => jump(Number(v)), false), p(`${x.deviceName || 'Gerät nicht angegeben'} · ${x.locationName || 'Standort nicht angegeben'} · ${M.TYPES[x.basis]}`, 'history'), el('details', { open: !x.deviceId || !x.locationId ? '' : null }, el('summary', {}, 'Gerät und Standort ändern'), select('Standort dieser Übung', x.locationId, byName('locations'), v => { if (x.deviceId && !confirm('Gerätezuordnung zurücksetzen?')) {
-        render();
-        return;
-    } x.locationId = v; x.locationName = locName(v); x.deviceId = null; x.deviceName = ''; patch(); render(); }), select('Gerät', x.deviceId, data.devices.filter(d => d.locationId === x.locationId).map(d => [d.id, d.name]), v => { if (v !== x.deviceId && x.sets.some(y => [y.weight, y.reps, y.rir].some(z => z != null)) && !confirm('Gerät für diese gesamte Übung ändern? Vorhandene Sätze werden dem neuen Gerät zugeordnet.')) {
-        render();
-        return;
-    } const d = lookup('devices', v); x.deviceId = v; x.deviceName = d?.name || ''; if (d) {
-        x.basis = d.basis;
-        for (const y of x.sets)
-            y.basis = d.basis;
-    } patch(); render(); }), select('Gewichtsbezugsart', x.basis, optsBasis(), v => { if (x.sets.some(y => y.weight != null) && !confirm('Gewichtsbezugsart aller Sätze ändern? Keine Umrechnung.')) {
-        render();
-        return;
-    } x.basis = v; for (const y of x.sets)
-        y.basis = v; patch(); render(); }, false), p(`${x.sets.length} Sätze${x.skipped ? ' · Übung übersprungen' : ''}`), button('An anderem Gerät fortsetzen', () => { if (!confirm('Neue Übungsposition für ein anderes Gerät anlegen? Bereits dokumentierte Sätze bleiben unverändert.'))
-        return; const remaining = x.sets.filter(y => M.status(y, y.basis) === 'Geplant / nicht dokumentiert'); if (remaining.length)
-        x.sets = x.sets.filter(y => !remaining.includes(y)); const next = { ...M.clone(x), id: M.id(), deviceId: null, deviceName: '', note: '', skipped: false, sets: remaining.length ? remaining : [M.set(M.target(), x.basis)] }; s.items.splice(i + 1, 0, next); jump(i + 1); }, 'full'))) : null, x ? x.sets.map((v, j) => { const ref = M.reference(data.sessions, s, x, j), stat = el('span', { class: 'tag' }, M.status(v, v.basis)); const change = (key, raw, r) => { v.raw[key] = raw; v[key] = r.value; v.skipped = false; x.skipped = false; stat.textContent = M.status(v, v.basis); const n = s.items.reduce((a, b) => a + b.sets.filter(y => b.skipped || M.status(y, y.basis) !== 'Geplant / nicht dokumentiert').length, 0); $('#set-progress').textContent = `${n}/${total} Sätze bearbeitet`; $('#exercise-progress').textContent = `${s.items.filter(b => b.skipped || b.sets.some(y => M.status(y, y.basis) !== 'Geplant / nicht dokumentiert')).length}/${s.items.length} Übungen bearbeitet`; $('.bar progress').value = n; patch(); }; return card(div('row between', h(`Satz ${j + 1}${v.origin === 'extra' ? ' · Zusatz' : ''}`), stat), p(`Vorgabe: ${M.fmt(v.target.weight)}${v.target.weight != null ? ' kg' : ''} | ${v.target.reps || '–'} Wdh. | ${v.target.rir || '–'} RIR`, 'hint'), p(ref ? `Letztes Training (${displayDate(ref.date)}): ${M.fmt(ref.weight)}${ref.weight != null ? ' kg' : ''} | ${M.fmt(ref.reps)} Wdh. | ${M.fmt(ref.rir)} RIR` : 'Noch keine Trainingsdaten für dieses Gerät.', 'history'), div('triple numeric', ...['weight', 'reps', 'rir'].map((k, index) => input(['kg', 'Wdh.', 'RIR'][index], v.raw[k] ?? (v[k] == null ? '' : M.fmt(v[k])), (raw, r) => change(k, raw, r), { numeric: true, parser: raw => M.parseActual(k, raw), legacyPending: M.legacyUnrecorded(k, v.raw[k] ?? '', v[k]), mode: k === 'rir' ? 'text' : 'decimal', placeholder: k === 'rir' ? '0 / 3+' : '–', errorText: k === 'reps' ? 'Ganze oder halbe Wdh.' : k === 'rir' ? 'Zahl, Bereich oder 3+' : 'Ungültiges Gewicht' }))), el('details', {}, el('summary', {}, 'Satzoptionen · ' + M.TYPES[v.basis]), select('Gewichtsbezugsart Satz ' + (j + 1), v.basis, optsBasis(), b => { if (v.weight != null && !confirm('Bezugsart ändern? Keine Umrechnung.')) {
-        render();
-        return;
-    } v.basis = b; patch(); render(); }, false), row(button(v.skipped ? 'Satz wieder aufnehmen' : 'Satz auslassen', () => { if (!v.skipped && [v.weight, v.reps, v.rir].some(n => n != null) && !confirm('Satz als ausgelassen kennzeichnen? Eingaben bleiben erhalten.'))
-        return; v.skipped = !v.skipped; patch(); render(); }), ref ? button('Letzten übernehmen', () => { if ([v.weight, v.reps, v.rir].some(n => n != null) && !confirm('Vorhandene Eingaben überschreiben?'))
-        return; for (const k of ['weight', 'reps', 'rir']) {
-        v[k] = ref[k];
-        v.raw[k] = ref[k] == null ? '' : M.fmt(ref[k]);
-    } v.skipped = false; x.skipped = false; patch(); render(); }) : null, button('Entfernen', () => { if (confirm('Satz vollständig entfernen?')) {
-        x.sets.splice(j, 1);
-        patch();
-        render();
-    } }, 'danger')))); }) : null, x ? card(button('+ Zusätzlicher Satz', () => { x.sets.push(M.set(M.target(), x.basis)); patch(); render(); }, 'full'), note('Übungsnotiz', x.note, v => { x.note = v; patch(); }), div('grid', button('‹ Vorherige', () => jump(i - 1), '', i === 0), button('Nächste ›', () => jump(i + 1), 'primary', i >= s.items.length - 1))) : null, card(note('Trainingsnotiz', s.note, v => { s.note = v; patch(); }), s.state === 'active' ? button('Training abschließen', () => { if (!confirm('Training abschließen? Fehlende Werte bleiben undokumentiert.'))
-        return; action(async () => { s.state = 'done'; patch(); await queue; if (failed.size)
-        throw Error('Abschluss nicht gespeichert.'); sessionId = null; render(); toast('Training abgeschlossen.'); }); }, 'primary full') : button('Korrektur beenden', () => { sessionId = null; render(); }, 'primary full'), button('Training löschen', () => action(async () => { if (!confirm('Training endgültig löschen?'))
-        return; await DB.remove(db, 'sessions', s.id); data.sessions = data.sessions.filter(v => v.id !== s.id); sessionId = null; render(); }), 'danger full'))]; }
-function history() { const sessions = data.sessions.filter(s => (!filters.unit || s.templateId === filters.unit) && ((!filters.exercise && !filters.device && !filters.location) || s.items.some(x => (!filters.exercise || x.exerciseId === filters.exercise) && (!filters.device || x.deviceId === filters.device) && (!filters.location || x.locationId === filters.location)) || (!filters.exercise && !filters.device && s.locationId === filters.location))).sort((a, b) => b.date.localeCompare(a.date) || b.created.localeCompare(a.created)); const f = (label, k, options) => select(label, filters[k], options, v => { filters[k] = v; render(); }); return [...title('Verlauf', 'Historische Sätze und Korrekturen.'), card(f('Trainingseinheit', 'unit', byName('templates')), f('Übung', 'exercise', byName('exercises')), f('Standort', 'location', byName('locations')), f('Gerät', 'device', data.devices.map(d => [d.id, d.name + ' · ' + locName(d.locationId)]))), ...sessions.map(s => card(div('row between', h(s.name), el('span', { class: 'tag' }, s.state === 'done' ? 'Abgeschlossen' : 'Begonnen')), p(`${displayDate(s.date)} · ${s.locationName || 'Standort nicht angegeben'}`), ...s.items.filter(x => (!filters.exercise || x.exerciseId === filters.exercise) && (!filters.device || x.deviceId === filters.device) && (!filters.location || x.locationId === filters.location)).map(x => div('line', el('strong', {}, x.name + (x.skipped ? ' (übersprungen)' : '')), p(`${x.deviceName || 'Gerät nicht angegeben'} · ${x.locationName || 'Standort nicht angegeben'} · ${M.TYPES[x.basis]}`), ...x.sets.map((v, i) => p(`Satz ${i + 1}: ${v.weight == null && v.basis === 'none' ? 'Nicht zutreffend' : M.fmt(v.weight) + (v.weight != null ? ' kg' : '')} | ${M.fmt(v.reps)} Wdh. | ${M.fmt(v.rir)} RIR · ${M.status(v, v.basis)} · ${M.TYPES[v.basis]}`)), x.note ? p('Notiz: ' + x.note) : null)), s.note ? p('Trainingsnotiz: ' + s.note) : null, button('Training bearbeiten', () => openSession(s), 'full'))), !sessions.length ? p('Keine passenden Trainingseinheiten.') : null, card(h('Morgengewichte und Tagesnotizen'), ...([...new Set([...data.weights, ...data.notes].map(x => x.date))].sort().reverse().map(d => div('line', el('strong', {}, displayDate(d)), ...data.weights.filter(w => w.date === d).map(w => p(`${M.fmt(w.weight)} kg · ${w.scaleName || 'Nicht angegeben'}${w.note ? ' · ' + w.note : ''}`)), p(data.notes.find(n => n.date === d)?.text || ''), row(button('Tag bearbeiten', () => { selectedDay = d; changeTab('Training'); }), button('Notizen öffnen', () => { selectedDay = d; changeTab('Zusatzinformationen'); }))))))]; }
-function reports() { const result = M.report(data, ...period); const preview = el('textarea', { class: 'report', readonly: '', 'aria-label': 'Berichtsvorschau' }, result); return [...title('Bericht', 'Dein Trainingsprotokoll für den Coach.'), card(div('grid', ...['current', 'last', 'seven'].map((k, i) => button(['Aktuelle Woche', 'Letzte Woche', 'Letzte 7 Tage'][i], () => { period = M.range(k); render(); })), button('Individueller Zeitraum', () => $('#report-from').focus())), div('grid', el('label', {}, 'Von', el('input', { id: 'report-from', type: 'date', value: period[0], onchange: e => { period[0] = e.target.value; render(); } })), el('label', {}, 'Bis', el('input', { type: 'date', value: period[1], onchange: e => { period[1] = e.target.value; render(); } })))), card(h('Vollständige Vorschau'), failed.size ? p('Achtung: Es gibt nicht erfolgreich gespeicherte Änderungen.', 'error') : null, preview, button('Wochenbericht kopieren', async () => { try {
-        await navigator.clipboard.writeText(result);
-        toast('Wochenbericht kopiert.');
+function sessionView(s) {
+    const patch=()=>{s.updated=M.now();return persist('sessions',s);};
+    const weightCopyButtons=[], detailsNodes=[], progress=el('progress',{value:0,max:1}), exerciseProgress=el('span',{class:'muted'}),setProgress=el('strong',{class:'green'});
+    function refresh(){
+        const total=s.items.reduce((n,x)=>n+x.sets.length,0),logged=s.items.reduce((n,x)=>n+x.sets.filter(v=>!x.skipped&&!v.skipped&&M.status(v,v.basis)==='Dokumentiert').length,0);
+        const resolved=s.items.filter(M.resolvedExercise).length;
+        exerciseProgress.textContent=resolved+' / '+s.items.length+' Übungen bearbeitet';setProgress.textContent=logged+' / '+total+' Sätze';
+        progress.max=Math.max(1,total);progress.value=logged;
+        for(const {button:b,x,j} of weightCopyButtons){const from=x.sets[j-1],to=x.sets[j];b.hidden=!(from&&to&&from.weight!=null&&!from.skipped&&!x.skipped&&to.weight==null&&to.basis!=='none'&&to.basis===from.basis);}
+        detailsNodes.forEach(({node,subtitle,mark},i)=>{
+            const x=s.items[i], state=M.exerciseState(x), complete=x.sets.filter(v=>!v.skipped&&M.status(v,v.basis)==='Dokumentiert').length;
+            node.dataset.state=state;
+            mark.textContent=state==='complete'?'✓':state==='partial'||state==='skipped'?'–':state==='started'?'•':'';
+            subtitle.textContent=state==='skipped'?'Übersprungen':complete+' / '+x.sets.length+' Sätze'+(state==='partial'?' · teilweise ausgelassen':'')+(x.rest?' · '+x.rest:'');
+        });
     }
-    catch {
-        preview.focus();
-        preview.select();
-        toast('Bitte markierten Text manuell kopieren.');
-    } }, 'primary full', !period[0] || !period[1] || period[0] > period[1]), button('Text markieren', () => { preview.focus(); preview.select(); }, 'full'))]; }
+    const nextIndex=i=>s.items.findIndex((x,j)=>j>i&&!M.resolvedExercise(x))>=0?s.items.findIndex((x,j)=>j>i&&!M.resolvedExercise(x)):s.items.findIndex(x=>!M.resolvedExercise(x));
+    const setOpen=(i,scroll=false)=>{
+        detailsNodes.forEach(({node},j)=>{node.open=j===i;});
+        if(i>=0){s.cursor=i;patch();if(scroll)detailsNodes[i].node.querySelector('summary').scrollIntoView({block:'start'});}
+    };
+    const finishExercise=async(i)=>{
+        // Never collapse while entering a number/range; only on leaving the input.
+        const n=detailsNodes[i];if(activeDialog||!n||!n.pendingComplete||!n.node.open||s.state!=='active'||!M.resolvedExercise(s.items[i]))return;
+        if(n.node.contains(document.activeElement)&&document.activeElement?.matches('input,textarea,select'))return;
+        await queue;
+        if(failed.size||!n.node.isConnected||!n.node.open||!M.resolvedExercise(s.items[i]))return;
+        if(n.node.contains(document.activeElement)&&document.activeElement?.matches('input,textarea,select'))return;
+        n.pendingComplete=false;
+        setOpen(nextIndex(i),true);
+    };
+    const rebuild=(i)=>{if(i!=null){s.cursor=i;if(s.state==='done'||(readyStates[i] && M.resolvedExercise(s.items[i])))openOverride=i;}patch();render();};
+    const readyStates=s.items.map(M.resolvedExercise);
+    const setLocation=v=>{
+        if(s.locationId===v)return;
+        const hasValues=s.items.some(x=>x.sets.some(y=>[y.weight,y.reps,y.rir].some(z=>z!=null)));
+        if(hasValues&&!confirm('Standort ändern? Gerätezuordnungen werden für alle Übungen zurückgesetzt; Satzwerte bleiben erhalten.')){render();return;}
+        s.locationId=v;s.locationName=locName(v);
+        for(const x of s.items){
+            x.locationId=v;x.locationName=s.locationName;
+            const planned=M.planItem(s,x);const d=hasValues?null:(data.devices.find(d=>d.id===planned?.deviceId&&d.locationId===v&&d.exerciseIds.includes(x.exerciseId))||(!planned?.deviceId&&!planned?.deviceLabel?M.preferredDevice(data,x.exerciseId,v):null));
+            x.deviceId=d?.id??null;x.deviceName=d?.name??'';
+            if(d){x.basis=d.basis;x.sets.forEach(y=>y.basis=d.basis);}
+        }
+        if(s.state==='active'){const prefs=data.settings[0];prefs.lastLocationId=v;persist('settings',prefs);}
+        rebuild();
+    };
+    const locationBox=el('details',{id:'training-location',open:!s.locationId||focusIssue?.field==='location'?'':null},el('summary',{},displayDate(s.date)+' · '+(s.locationName||'Standort wählen')),
+        input('Trainingsdatum',s.date,v=>{if(v){s.date=v;rebuild();}},{type:'date'}),
+        select('Trainingseinheit',s.templateId,byName('templates'),v=>{s.templateId=v;s.name=lookup('templates',v).name;rebuild();},false),
+        select('Trainingsstandort',s.locationId,byName('locations'),setLocation));
+    const initial=openOverride??focusIssue?.exerciseIndex??(s.state==='active'?(M.resolvedExercise(s.items[s.cursor]||{sets:[]})?nextIndex(s.cursor):s.cursor):-1);
+    openOverride=null;
+    function requestMove(from,to=null){
+        if(s.items.length<2)return;
+        let destination=to;
+        const apply=r=>{
+            if(destination==null||destination===from)throw Error('Bitte eine andere Position auswählen.');
+            const currentlyOpen=detailsNodes.findIndex(n=>n.node.open),openId=s.items[currentlyOpen]?.id;
+            const moved=M.moveExercise(s,from,destination,r);
+            const openIndex=openId?s.items.findIndex(x=>x.id===openId):-1;
+            s.cursor=openIndex>=0?openIndex:moved;openOverride=openIndex;
+            patch();render();
+        };
+        const extra=to==null?[select('Neue Position',null,s.items.map((x,j)=>[String(j),(j+1)+'. '+x.name]).filter((_,j)=>j!==from),v=>destination=v==null?null:Number(v))]:[];
+        askReason('Reihenfolge ändern',s.items[from].name+(to==null?' verschieben':' · Position '+(from+1)+' → '+(to+1)),apply,{extra});
+    }
+    function dragHandle(index){
+        let timer=null,held=false,target=index,pointer=null,lastY=0,suppressClick=false,frame=0;
+        const grip=el('button',{type:'button',class:'drag-handle','aria-label':'Übung verschieben',title:'Gedrückt halten und ziehen oder antippen'},'⠿');
+        function mark(){
+            detailsNodes.forEach(({node},j)=>{node.classList.toggle('drop-target',j===target&&j!==index);node.classList.toggle('drag-source',j===index&&held);});
+        }
+        function locate(y){
+            const centers=detailsNodes.map(({node})=>{const r=node.querySelector('summary').getBoundingClientRect();return r.top+r.height/2;});
+            let nearest=index;for(let j=0;j<centers.length;j++)if(Math.abs(centers[j]-y)<Math.abs(centers[nearest]-y))nearest=j;
+            target=nearest;mark();
+        }
+        function scrollLoop(){
+            if(!held)return;
+            const dy=lastY<80?-10:lastY>window.innerHeight-110?10:0;
+            if(dy){window.scrollBy(0,dy);locate(lastY);}
+            frame=requestAnimationFrame(scrollLoop);
+        }
+        function clear(){
+            clearTimeout(timer);timer=null;if(frame)cancelAnimationFrame(frame);frame=0;held=false;pointer=null;mark();
+        }
+        grip.addEventListener('pointerdown',e=>{
+            if(e.button!=null&&e.button!==0)return;
+            e.stopPropagation();pointer=e.pointerId;lastY=e.clientY;target=index;suppressClick=false;
+            grip.setPointerCapture?.(e.pointerId);
+            timer=setTimeout(()=>{if(pointer==null)return;held=true;mark();frame=requestAnimationFrame(scrollLoop);},180);
+        });
+        grip.addEventListener('pointermove',e=>{if(pointer!==e.pointerId)return;lastY=e.clientY;if(held){e.preventDefault();locate(lastY);}});
+        grip.addEventListener('pointerup',e=>{
+            if(pointer!==e.pointerId)return;
+            e.stopPropagation();const wasHeld=held,destination=target;clear();
+            if(wasHeld){suppressClick=true;e.preventDefault();if(destination!==index)requestMove(index,destination);}
+        });
+        grip.addEventListener('pointercancel',clear);
+        grip.addEventListener('lostpointercapture',()=>{if(pointer!=null)clear();});
+        grip.addEventListener('contextmenu',e=>e.preventDefault());
+        grip.addEventListener('click',e=>{e.preventDefault();e.stopPropagation?.();if(suppressClick){suppressClick=false;return;}requestMove(index);});
+        return grip;
+    }
+    const exercises=s.items.map((x,i)=>{
+        const readyBefore=M.resolvedExercise(x);
+        const mark=el('span',{class:'exercise-mark','aria-hidden':'true'}),subtitle=el('small',{class:'exercise-subtitle'});
+        const summary=el('summary',{onclick:e=>{e.preventDefault();if(e.target?.closest?.('.drag-handle'))return;const node=detailsNodes[i].node;setOpen(node.open?-1:i);}},mark,div('exercise-heading',el('strong',{},x.name),subtitle),s.items.length>1?dragHandle(i):null,el('span',{class:'chevron','aria-hidden':'true'},'⌄'));
+        const node=el('details',{class:'exercise-card','data-exercise':i,open:i===initial?'':null},summary);
+        detailsNodes.push({node,subtitle,mark,pendingComplete:false});
+        const deviceOptions=data.devices.filter(d=>d.locationId===x.locationId).sort((a,b)=>Number(b.exerciseIds.includes(x.exerciseId))-Number(a.exerciseIds.includes(x.exerciseId)));
+        let newDeviceName='',newDeviceBasis=x.basis;
+        function commitChange(index,entries=[]){
+            s.cursor=index;s.updated=M.now();openOverride=index;
+            persistMany([...entries,['sessions',s]]);render();
+        }
+        function requestDevice(d,newDevice=false){
+            if((d?.id??null)===x.deviceId){render();return;}
+            const required=M.deviceReasonRequired(s,x,d)||M.hasWork(x);
+            const apply=opts=>{
+                const target=M.changeDevice(s,i,d,opts);
+                const entries=[];
+                if(d&&(newDevice||!d.exerciseIds.includes(x.exerciseId))){
+                    const copy=M.clone(d);if(!copy.exerciseIds.includes(x.exerciseId))copy.exerciseIds.push(x.exerciseId);
+                    entries.push(['devices',copy]);
+                }
+                commitChange(target,entries);
+            };
+            if(!required){apply({});return;}
+            let correction=false;
+            const extra=M.hasWork(x)?[select('Vorhandene Sätze',correction?'correction':'remaining',[
+                ['remaining','Nur offene Sätze am anderen Gerät'],['correction','Bisheriges Gerät war falsch zugeordnet (Korrektur)']
+            ],v=>correction=v==='correction',false),p('Ein echter Wechsel behält bereits eingetragene Sätze am bisherigen Gerät. Wähle Korrektur nur, wenn die bisherige Gerätezuordnung tatsächlich falsch war.')]:[];
+            // Cancel must restore the visible selector to the persisted choice, not retain a draft.
+            if(deviceSelect?.querySelector('select'))deviceSelect.querySelector('select').value=x.deviceId??'';
+            askReason('Gerätewechsel', (x.deviceName||'Nicht angegeben')+' → '+(d?.name||'Nicht angegeben'),apply,{extra,makeOptions:()=>({correction})});
+        }
+        function requestReplacement(){
+            if(M.hasWork(x)&&!M.pendingSets(x).length){toast('Alle Sätze sind bearbeitet. Für eine weitere Übung bitte erst einen Zusatzsatz hinzufügen.');return;}
+            let chosen=null,newName='';
+            const reason=reasonFields(),error=el('p',{class:'error','aria-live':'polite'});
+            const content=div('sheet-content',p('Ersatz für '+x.name+'. Beim Austausch bleiben bereits eingetragene Sätze und der ursprüngliche Plan erhalten.'),
+                select('Vorhandene Übung',null,data.exercises.filter(e=>e.id!==x.exerciseId).map(e=>[e.id,e.name]),v=>chosen=v),
+                input('Oder neue Übung','',v=>newName=v,{placeholder:'Übungsname'}),...reason.nodes,error);
+            modal('Übung austauschen',content,close=>{
+                content.append(button('Ersatzübung übernehmen',()=>{
+                    try{
+                        const r=reason.get();if(!r){error.textContent='Bitte einen Grund auswählen.';return;}
+                        let e=lookup('exercises',chosen),entries=[];
+                        if(newName.trim()){
+                            e=data.exercises.find(q=>q.name.trim().toLowerCase()===newName.trim().toLowerCase());
+                            if(!e){e={id:M.id(),name:newName.trim()};entries.push(['exercises',e]);}
+                        }
+                        if(!e)throw Error('Bitte eine Ersatzübung auswählen oder benennen.');
+                        const target=M.substituteExercise(s,i,e,r);commitChange(target,entries);close(false);
+                    }catch(e){error.textContent=e.message;}
+                },'primary full'),button('Abbrechen',()=>close(),'full subtle'));
+            });
+        }
+        const deviceSelect=select('Gerät',x.deviceId,deviceOptions.map(d=>[d.id,d.name]),v=>requestDevice(lookup('devices',v)));
+        const deviceBox=el('details',{class:'device-options',open:focusIssue?.exerciseIndex===i&&focusIssue?.field==='device'?'':null},
+            el('summary',{},x.deviceName?x.deviceName+' · '+M.TYPES[x.basis]:'Gerät auswählen · '+M.TYPES[x.basis]),
+            select('Standort dieser Übung',x.locationId,byName('locations'),v=>{
+                if(v===x.locationId)return;
+                if(M.hasWork(x)){render();toast('Standort bei dokumentierten Sätzen nur über die Trainingskorrektur ändern.');return;}
+                if(!x.deviceId){x.locationId=v;x.locationName=locName(v);commitChange(i);return;}
+                const old=x.locationName||'Nicht angegeben',next=locName(v)||'Nicht angegeben';
+                askReason('Standort ändern',old+' → '+next,r=>{
+                    // Record the reason using a device change when a device was selected; no values are reassigned.
+                    if(x.deviceId)M.changeDevice(s,i,null,r);
+                    x.locationId=v;x.locationName=locName(v);commitChange(i);
+                });
+            }),deviceSelect,
+            select('Gewichtsbezugsart',x.basis,optsBasis(),v=>{
+                if(x.sets.some(y=>y.weight!=null)&&!confirm('Gewichtsbezugsart aller Sätze ändern? Keine Umrechnung.')){render();return;}
+                x.basis=v;x.sets.forEach(y=>y.basis=v);const device=lookup('devices',x.deviceId);if(device?.basis==='unknown'&&v!=='unknown'){device.basis=v;persist('devices',device);}rebuild(i);
+            },false),
+            el('details',{},el('summary',{},'Neues Gerät direkt anlegen'),input('Gerätebezeichnung','',v=>newDeviceName=v,{placeholder:'z. B. Matrix – Seitheben'}),
+                select('Gewichtsbezugsart',newDeviceBasis,optsBasis(),v=>newDeviceBasis=v,false),
+                button('Gerät anlegen und auswählen',()=>{
+                    if(!x.locationId||!newDeviceName.trim()){toast('Bitte Standort und Gerätebezeichnung angeben.');return;}
+                    const existing=data.devices.filter(d=>d.locationId===x.locationId&&d.name.trim().toLowerCase()===newDeviceName.trim().toLowerCase());
+                    if(existing.length){toast('Gerät bereits vorhanden – bitte aus der Liste auswählen.');return;}
+                    const d={id:M.id(),name:newDeviceName.trim(),locationId:x.locationId,basis:newDeviceBasis,manufacturer:'',model:'',note:'',exerciseIds:[x.exerciseId]};
+                    requestDevice(d,true);
+                },'full')),
+            button('Übung austauschen',requestReplacement,'full subtle'));
+        const goalText=t=>M.fmt(t.weight)+(t.weight!=null?' kg':'')+' · '+(t.reps||'–')+' Wdh. · '+(t.rir||'–')+' RIR';
+        const common=x.sets.length&&x.sets.every(v=>['weight','reps','rir'].every(k=>v.target[k]===x.sets[0].target[k]));
+        const planned=M.planItem(s,x), compatible=M.targetApplies(s,x), replaced=planned?.exerciseId!==x.exerciseId;
+        const commonApplicable=compatible&&x.sets.every(v=>M.targetApplies(s,x,v.basis));
+        const body=div('exercise-body',deviceBox,
+            replaced?p('Ersatz für: '+(planned?.name||'ursprüngliche Übung'),'hint'):null,
+            !commonApplicable?div('coach-unavailable',el('strong',{},'Keine passende Coach-Vorgabe'),p('Für diese Übung / dieses Gerät am gewählten Standort liegt keine passende Gewichtsempfehlung vor.'),
+                el('details',{},el('summary',{},'Ursprüngliche Planung ansehen'),p((planned?.name||x.name)+(x.plannedDevice?' · '+x.plannedDevice:'')+' · '+M.TYPES[x.plannedBasis??x.basis]),...(x.sets||[]).map((v,j)=>p('Satz '+(j+1)+': '+goalText(v.target))))):null,
+            common&&commonApplicable?div('goal-panel',el('small',{},'Vorgabe des Coaches'),el('strong',{},goalText(x.sets[0].target)),p(M.TYPES[x.plannedBasis??x.basis],'hint')):null,
+            x.hint?p(x.hint,'hint'):null);
+        x.sets.forEach((v,j)=>{
+            const ref=M.reference(data.sessions,s,x,j), stat=el('span',{class:'set-status'},M.status(v,v.basis));
+            const section=div('set-row');section.dataset.set=j;
+            function change(k,raw,r){
+                const was=M.resolvedExercise(x);
+                v.raw[k]=raw;v[k]=r.value;v.skipped=false;x.skipped=false;stat.textContent=M.status(v,v.basis);refresh();patch();
+                if(!was&&M.resolvedExercise(x))detailsNodes[i].pendingComplete=true;
+                if(!M.resolvedExercise(x))detailsNodes[i].pendingComplete=false;
+            }
+            const numeric=div('triple numeric',...['weight','reps','rir'].map((k,index)=>{
+                const label=input(['kg','Wdh.','RIR'][index],v.raw[k]??(v[k]==null?'':M.fmt(v[k])),(raw,r)=>change(k,raw,r),
+                    {numeric:true,parser:raw=>M.parseActual(k,raw),legacyPending:M.legacyUnrecorded(k,v.raw[k]??'',v[k]),mode:k==='rir'?'text':'decimal',placeholder:k==='rir'?'0 / 3+':'–',errorText:k==='reps'?'Ganze oder halbe Wdh.':k==='rir'?'Zahl, Bereich oder 3+':'Ungültiges Gewicht'});
+                const n=label.querySelector('input');n.dataset.field=k;n.setAttribute('enterkeyhint',k==='rir'?'done':'next');
+                n.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();const next=numeric.querySelectorAll('input')[index+1];if(next)next.focus();else n.blur();}});
+                n.addEventListener('blur',()=>setTimeout(()=>finishExercise(i),0));
+                if(k==='weight'&&v.basis==='none'){n.disabled=true;n.placeholder='–';}
+                if(k==='rir'||k==='weight'&&v.basis==='none')return div('numeric-field',label);
+                const wheel=button('Zahlenrad',()=>{
+                    const suggestion=k==='weight'?(j>0&&x.sets[j-1].basis===v.basis?x.sets[j-1].weight:null)??ref?.weight??(M.targetApplies(s,x,v.basis)&&typeof v.target.weight==='number'?v.target.weight:null):ref?.reps;
+                    openNumberWheel(k,v[k],suggestion,value=>{
+                        const raw=M.fmt(value);n.value=raw;n.setAttribute('aria-invalid','false');label.querySelector('.error').textContent='';
+                        change(k,raw,M.parseActual(k,raw));setTimeout(()=>finishExercise(i),0);
+                    },()=>n.focus());
+                },'wheel-trigger');
+                wheel.setAttribute('aria-label',k==='weight'?'Gewicht mit Zahlenrad eingeben':'Wiederholungen mit Zahlenrad eingeben');
+                return div('numeric-field',label,wheel);
+            }));
+            let quick=null;
+            if(j>0){
+                quick=button('kg vom Vorsatz übernehmen',()=>{
+                    const previous=x.sets[j-1];if(!previous||previous.skipped||previous.weight==null||v.weight!=null||v.basis!==previous.basis)return;
+                    const field=numeric.querySelector('[data-field="weight"]');
+                    const raw=M.fmt(previous.weight);field.value=raw;change('weight',raw,M.parseActual('weight',raw));field.setAttribute('aria-invalid','false');
+                    field.parentElement?.querySelector('.error')?.replaceChildren();
+                    setTimeout(()=>finishExercise(i),0);
+                },'quick-weight');
+                weightCopyButtons.push({button:quick,x,j});
+            }
+            section.append(div('row between',el('strong',{},'Satz '+(j+1)+(v.origin==='extra'?' · Zusatz':'')),stat),
+                !common&&M.targetApplies(s,x,v.basis)?p('Vorgabe: '+goalText(v.target),'hint'):div('empty'),
+                p(ref?'Letztes Mal ('+displayDate(ref.date)+'): '+M.fmt(ref.weight)+' kg · '+M.fmt(ref.reps)+' Wdh. · '+M.fmt(ref.rir)+' RIR':'Noch keine Trainingsdaten für dieses Gerät.','history'),numeric,quick?div('quick-row',quick):div('empty'),
+                el('details',{class:'set-options',open:focusIssue?.exerciseIndex===i&&focusIssue?.setIndex===j&&focusIssue?.field==='basis'?'':null},el('summary',{},'Satzoptionen'),
+                    select('Gewichtsbezugsart Satz '+(j+1),v.basis,optsBasis(),b=>{if(v.weight!=null&&!confirm('Bezugsart ändern? Keine Umrechnung.')){render();return;}v.basis=b;rebuild(i);},false),
+                    j>0&&x.sets[j-1].weight!=null&&v.basis===x.sets[j-1].basis?button('kg vom vorherigen Satz übernehmen',()=>{if(v.weight!=null&&!confirm('Gewicht überschreiben?'))return;v.weight=x.sets[j-1].weight;v.raw.weight=M.fmt(v.weight);v.skipped=false;x.skipped=false;rebuild(i);},'full'):null,
+                    ref?button('Letzte Leistung übernehmen',()=>{if([v.weight,v.reps,v.rir].some(n=>n!=null)&&!confirm('Vorhandene Eingaben überschreiben?'))return;for(const k of ['weight','reps','rir']){v[k]=ref[k];v.raw[k]=ref[k]==null?'':M.fmt(ref[k]);}v.skipped=false;x.skipped=false;rebuild(i);},'full'):null,
+                    button(v.skipped?'Satz wieder aufnehmen':'Satz auslassen',()=>{if(!v.skipped&&[v.weight,v.reps,v.rir].some(n=>n!=null)&&!confirm('Satz auslassen? Eingaben bleiben erhalten.'))return;v.skipped=!v.skipped;rebuild(i);},'full'),
+                    button('Satz entfernen',()=>{if(confirm('Satz endgültig entfernen?')){x.sets.splice(j,1);rebuild(i);}},'danger full')));
+            body.append(section);
+        });
+        body.append(button('+ Zusätzlicher Satz',()=>{x.sets.push(M.set(M.target(),x.basis));x.skipped=false;rebuild(i);},'full subtle'),
+            el('details',{},el('summary',{},x.note?'Übungsnotiz · vorhanden':'Übungsnotiz'),note('Notiz',x.note,v=>{x.note=v;patch();})),
+            button(x.skipped?'Übung wieder aufnehmen':'Übung überspringen',()=>{if(!x.skipped&&x.sets.some(v=>[v.weight,v.reps,v.rir].some(n=>n!=null))&&!confirm('Übung überspringen? Eingaben bleiben erhalten.'))return;x.skipped=!x.skipped;if(x.skipped&&s.state==='active'){s.cursor=Math.max(0,nextIndex(i));}rebuild();},'full subtle'));
+        if(!readyBefore&&M.resolvedExercise(x))detailsNodes[i].pendingComplete=true;
+        node.append(body);return node;
+    });
+    refresh();
+    const finish=button(s.state==='active'?'Training abschließen':'Korrektur beenden',()=>{
+        if(s.state==='done'){sessionId=null;render();return;}
+        const missing=s.items.filter(x=>!M.resolvedExercise(x)).length;
+        if(missing&&!confirm(missing+' Übungen sind noch unvollständig. Training trotzdem abschließen?'))return;
+        action(async()=>{s.state='done';await patch();if(failed.size)throw Error('Abschluss nicht gespeichert.');sessionId=null;render();toast('Training abgeschlossen.');});
+    },'primary full');finish.id='finish-training';
+    return [button(tab==='Bericht'?'‹ Zurück zum Bericht':'‹ Übersicht',()=>{sessionId=null;render();},'link'),
+        ...title(s.name,s.state==='done'?'Abgeschlossen · Korrektur':'Aktives Training'),
+        div('session-progress',div('row between',exerciseProgress,setProgress),div('bar',progress)),
+        card(locationBox,s.planSnapshot.hint?el('details',{},el('summary',{},'Hinweise des Coaches'),p(s.planSnapshot.hint,'hint')):null),
+        ...exercises,s.deviations?.length?card(el('details',{},el('summary',{},'Planabweichungen · '+s.deviations.length),...s.deviations.map(v=>div('line-lite',el('strong',{},v.from+' → '+v.to),p(M.REASONS[v.reason]+(v.note?' · '+v.note:'')))))):null,card(el('details',{},el('summary',{},s.note?'Trainingsnotiz · vorhanden':'Trainingsnotiz'),note('Notiz',s.note,v=>{s.note=v;patch();})),finish,
+            button('Training löschen',()=>action(async()=>{if(!confirm('Training endgültig löschen?'))return;await DB.remove(db,'sessions',s.id);data.sessions=data.sessions.filter(v=>v.id!==s.id);sessionId=null;render();}),'danger full subtle'))];
+}
+function history() { const sessions = data.sessions.filter(s => (!filters.unit || s.templateId === filters.unit) && ((!filters.exercise && !filters.device && !filters.location) || s.items.some(x => (!filters.exercise || x.exerciseId === filters.exercise) && (!filters.device || x.deviceId === filters.device) && (!filters.location || x.locationId === filters.location)) || (!filters.exercise && !filters.device && s.locationId === filters.location))).sort((a, b) => b.date.localeCompare(a.date) || b.created.localeCompare(a.created)); const f = (label, k, options) => select(label, filters[k], options, v => { filters[k] = v; render(); }); return [...title('Verlauf', 'Historische Sätze und Korrekturen.'), card(f('Trainingseinheit', 'unit', byName('templates')), f('Übung', 'exercise', byName('exercises')), f('Standort', 'location', byName('locations')), f('Gerät', 'device', data.devices.map(d => [d.id, d.name + ' · ' + locName(d.locationId)]))), ...sessions.map(s => card(div('row between', h(s.name), el('span', { class: 'tag' }, s.state === 'done' ? 'Abgeschlossen' : 'Begonnen')), p(`${displayDate(s.date)} · ${s.locationName || 'Standort nicht angegeben'}`), ...s.items.filter(x => (!filters.exercise || x.exerciseId === filters.exercise) && (!filters.device || x.deviceId === filters.device) && (!filters.location || x.locationId === filters.location)).map(x => div('line', el('strong', {}, x.name + (x.skipped ? ' (übersprungen)' : '')), p(`${x.deviceName || 'Gerät nicht angegeben'} · ${x.locationName || 'Standort nicht angegeben'} · ${M.TYPES[x.basis]}`), ...x.sets.map((v, i) => p(`Satz ${i + 1}: ${v.weight == null && v.basis === 'none' ? 'Nicht zutreffend' : M.fmt(v.weight) + (v.weight != null ? ' kg' : '')} | ${M.fmt(v.reps)} Wdh. | ${M.fmt(v.rir)} RIR · ${M.status(v, v.basis)} · ${M.TYPES[v.basis]}`)), x.note ? p('Notiz: ' + x.note) : null)), s.note ? p('Trainingsnotiz: ' + s.note) : null, button('Training bearbeiten', () => openSession(s), 'full'))), !sessions.length ? p('Keine passenden Trainingseinheiten.') : null, card(h('Morgengewichte und Tagesnotizen'), ...([...new Set([...data.weights, ...data.notes].map(x => x.date))].sort().reverse().map(d => div('line', el('strong', {}, displayDate(d)), ...data.weights.filter(w => w.date === d).map(w => p(`${M.fmt(w.weight)} kg · ${w.scaleName || 'Nicht angegeben'}${w.note ? ' · ' + w.note : ''}`)), p(data.notes.find(n => n.date === d)?.text || ''), row(button('Tag bearbeiten', () => { selectedDay = d; changeTab('Training'); }), button('Notizen öffnen', () => { selectedDay = d; changeTab('Zusatzinformationen'); }))))))]; }
+function reports() {
+    const result=M.report(data,...period),issues=M.reportIssues(data,...period);
+    const preview=el('textarea',{class:'report',readonly:'','aria-label':'Berichtsvorschau'},result);
+    const copy=async()=>{try{await navigator.clipboard.writeText(result);toast('Wochenbericht kopiert.');}catch{preview.focus();preview.select();toast('Bitte markierten Text manuell kopieren.');}};
+    const check=()=>{if(failed.size||pending){toast('Bitte warte auf die erfolgreiche Speicherung.');return;}if(issues.length){reportReview=true;render();document.querySelector('#review')?.scrollIntoView({block:'start'});}else copy();};
+    return [...title('Bericht','Dein Trainingsprotokoll für den Coach.'),card(div('grid',...['current','last','seven'].map((k,i)=>button(['Aktuelle Woche','Letzte Woche','Letzte 7 Tage'][i],()=>{period=M.range(k);reportReview=false;render();})),button('Individueller Zeitraum',()=>$('#report-from').focus())),
+        div('grid',el('label',{},'Von',el('input',{id:'report-from',type:'date',value:period[0],onchange:e=>{period[0]=e.target.value;reportReview=false;render();}})),el('label',{},'Bis',el('input',{type:'date',value:period[1],onchange:e=>{period[1]=e.target.value;reportReview=false;render();}})))),
+        reportReview&&issues.length?el('section',{id:'review',class:'card review'},h('Vor dem Kopieren prüfen'),p(issues.length+' Hinweise zu deiner Trainingsdokumentation. Ausgelassene Sätze und fehlende Morgengewichte werden nicht beanstandet.','warning'),
+            ...issues.map(v=>button(div('issue-label',el('small',{},M.dateDE(v.date)+' · '+v.unit),el('strong',{},v.message)),()=>openSession(lookup('sessions',v.sessionId),v),'issue full')),
+            button('Trotzdem Bericht kopieren',copy,'full subtle'),button('Prüfung schließen',()=>{reportReview=false;render();},'link full')):null,
+        card(h('Vollständige Vorschau'),failed.size?p('Achtung: Es gibt nicht erfolgreich gespeicherte Änderungen.','error'):null,
+            button('Wochenbericht kopieren',check,'primary full',!period[0]||!period[1]||period[0]>period[1]),preview,
+            button('Text markieren',()=>{preview.focus();preview.select();},'full'))];
+}
 function settings() { const master = (k, label, fields) => { const entry = (r, isNew = false) => { const nodes = fields(r, isNew); return div('line', isNew ? el('strong', {}, 'Neu anlegen') : el('strong', { class: 'wrap' }, r.name), ...nodes, button(isNew ? 'Anlegen' : 'Änderungen speichern', () => { if (!r.name.trim()) {
     toast('Bitte einen Namen eingeben.');
     return;
@@ -260,7 +620,7 @@ function settings() { const master = (k, label, fields) => { const entry = (r, i
         } } }))), master('locations', 'Fitnessstudio-Standorte', r => [named(r), input('Fitnessstudiokette (optional)', r.chain, v => r.chain = v)]), master('devices', 'Geräte', (r, isNew) => [named(r), isNew ? select('Standort', r.locationId, byName('locations'), v => r.locationId = v) : p('Standort: ' + locName(r.locationId) + ' (fest; für anderes Gerät neuen Eintrag anlegen)'), input('Hersteller', r.manufacturer, v => r.manufacturer = v), input('Modell', r.model, v => r.model = v), select('Standard-Gewichtsbezugsart', r.basis, optsBasis(), v => r.basis = v, false), note('Gerätenotizen', r.note, v => r.note = v), p('Zugeordnete Übungen'), ...data.exercises.map(x => el('label', {}, div('row', el('input', { type: 'checkbox', checked: r.exerciseIds.includes(x.id), onchange: e => { if (e.target.checked)
                 r.exerciseIds.push(x.id);
             else
-                r.exerciseIds = r.exerciseIds.filter(v => v !== x.id); } }), x.name)))]), master('scales', 'Waagen', r => [named(r)]), card(h('Installation auf dem iPhone'), p('In Safari die HTTPS-Adresse öffnen, Teilen → Zum Home-Bildschirm → Als Web-App öffnen (falls angezeigt). Anschließend die App über das neue Symbol starten und warten, bis das Offline-Paket eingerichtet ist.'), p('Bei Wechsel von Safari zur Home-Bildschirm-App: Backup in Safari exportieren, in der installierten App importieren. Danach ausschließlich diese App verwenden.')), p('TrainingLog · Version 1.1 · Ohne Konto, Tracking oder Cloud.')]; }
+                r.exerciseIds = r.exerciseIds.filter(v => v !== x.id); } }), x.name)))]), master('scales', 'Waagen', r => [named(r)]), card(h('Installation auf dem iPhone'), p('In Safari die HTTPS-Adresse öffnen, Teilen → Zum Home-Bildschirm → Als Web-App öffnen (falls angezeigt). Anschließend die App über das neue Symbol starten und warten, bis das Offline-Paket eingerichtet ist.'), p('Bei Wechsel von Safari zur Home-Bildschirm-App: Backup in Safari exportieren, in der installierten App importieren. Danach ausschließlich diese App verwenden.')), p('TrainingLog · Version 1.3 · Ohne Konto, Tracking oder Cloud.')]; }
 async function acquireWriter() { if (!navigator.locks)
     return true; return new Promise((resolve, reject) => { navigator.locks.request('traininglog-writer', { ifAvailable: true }, lock => { resolve(!!lock); return lock ? new Promise(() => { }) : undefined; }).catch(reject); }); }
 async function init() { try {

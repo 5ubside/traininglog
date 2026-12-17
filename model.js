@@ -1,6 +1,6 @@
-export const VERSION = 2;
+export const VERSION = 4;
 export const STORES = ['plans', 'templates', 'exercises', 'locations', 'devices', 'sessions', 'scales', 'weights', 'notes', 'settings'];
-export const TYPES = { 'total': 'Gesamtgewicht', 'side': 'Gewicht je Seite', 'dumbbell': 'Gewicht je Kurzhantel', 'machine': 'Gerätegewicht', 'stack': 'Steckgewicht', 'none': 'Nicht zutreffend' };
+export const TYPES = { 'total': 'Gesamtgewicht', 'side': 'Gewicht je Seite', 'dumbbell': 'Gewicht je Kurzhantel', 'machine': 'Gerätegewicht', 'stack': 'Steckgewicht', 'none': 'Nicht zutreffend', 'unknown': 'Nicht angegeben' };
 export const UNITS = ['Push A', 'Pull A', 'Legs A', 'Push B', 'Pull B', 'Legs B'];
 export const id = () => crypto.randomUUID();
 export const now = () => new Date().toISOString();
@@ -66,11 +66,152 @@ export const target = () => ({ id: id(), weight: null, reps: '', rir: '' });
 export const set = (t = target(), basis = 'total', origin = 'extra') => ({ id: id(), target: clone(t), basis, origin, weight: null, reps: null, rir: null, raw: {}, skipped: false });
 export const status = (s, basis) => s.skipped ? 'Ausgelassen' : Object.values(s.raw || {}).some((v) => v !== '' && v != null) && ['weight', 'reps', 'rir'].some(k => !parseActual(k, s.raw?.[k] ?? '').valid || legacyUnrecorded(k, s.raw?.[k] ?? '', s[k])) ? 'Unvollständig' : s.reps != null && s.rir != null && (s.weight != null || basis === 'none') ? 'Dokumentiert' : [s.weight, s.reps, s.rir].some(v => v != null) || Object.values(s.raw || {}).some(Boolean) ? 'Unvollständig' : 'Geplant / nicht dokumentiert';
 export const seed = () => ({ plans: [{ id: 'main', name: 'Mein Trainingsplan' }], templates: UNITS.map((name, i) => ({ id: 'unit-' + i, planId: 'main', name, items: [] })), exercises: [], locations: [], devices: [], sessions: [], scales: [], weights: [], notes: [], settings: [{ id: 'prefs', lastBackup: null }] });
-export function snapshot(t, data, locationId = null) {
-    const items = t.items.map(p => { const loc = locationId ?? p.locationId ?? null; const dev = data.devices.find(d => d.id === p.deviceId && d.locationId === loc); return { id: id(), plannedItemId: p.id, exerciseId: p.exerciseId, name: data.exercises.find(e => e.id === p.exerciseId)?.name || 'Übung', deviceId: dev?.id ?? null, deviceName: dev?.name ?? '', locationId: loc, locationName: data.locations.find(l => l.id === loc)?.name || '', basis: p.basis ?? dev?.basis ?? 'total', hint: p.hint || '', note: '', skipped: false, sets: p.sets.map(t => set(t, p.basis ?? dev?.basis ?? 'total', 'planned')) }; });
-    return { id: id(), templateId: t.id, name: t.name, date: day(), created: now(), updated: now(), state: 'active', locationId, locationName: data.locations.find(l => l.id === locationId)?.name || '', note: '', cursor: 0, planSnapshot: { templateId: t.id, name: t.name, items: t.items.map(p => ({ ...clone(p), name: data.exercises.find(e => e.id === p.exerciseId)?.name || 'Übung', deviceName: data.devices.find(d => d.id === p.deviceId)?.name || '', locationName: data.locations.find(l => l.id === p.locationId)?.name || '' })) }, items };
+// A known device is reused only at the identical location and for the identical exercise.
+export function preferredDevice(data, exerciseId, locationId, plannedDeviceId = null) {
+    if (!locationId) return null;
+    const valid = d => d && d.locationId === locationId && d.exerciseIds.includes(exerciseId);
+    const explicit = data.devices.find(d => d.id === plannedDeviceId);
+    if (valid(explicit)) return explicit;
+    for (const s of [...data.sessions].filter(s => s.state === 'done').sort((a,b) => b.date.localeCompare(a.date) || b.created.localeCompare(a.created))) {
+        for (const x of s.items) {
+            if (x.exerciseId !== exerciseId || x.locationId !== locationId || x.skipped || !x.sets.some(v => !v.skipped && [v.weight,v.reps,v.rir].some(n => n != null))) continue;
+            const d = data.devices.find(d => d.id === x.deviceId);
+            if (valid(d)) return d;
+        }
+    }
+    const candidates = data.devices.filter(d => valid(d));
+    return candidates.length === 1 ? candidates[0] : null;
 }
-export function reference(sessions, current, ex, index) { const currentBasis = ex.sets[index]?.basis ?? ex.basis; if (!ex.deviceId || !ex.locationId)
+export function snapshot(t, data, locationId = null, reuse = true) {
+    const items = t.items.map(p => {
+        const loc = locationId ?? p.locationId ?? null;
+        const exact = data.devices.find(d => d.id === p.deviceId && d.locationId === loc);
+        const candidate = reuse && !p.deviceId && !p.deviceLabel ? preferredDevice(data, p.exerciseId, loc) : null;
+        const dev = exact ?? candidate;
+        const basis = dev?.basis ?? p.basis ?? 'unknown';
+        return { id: id(), plannedItemId: p.id, exerciseId: p.exerciseId, name: p.label || data.exercises.find(e => e.id === p.exerciseId)?.name || 'Übung',
+            deviceId: dev?.id ?? null, deviceName: dev?.name ?? '', locationId: loc, locationName: data.locations.find(l => l.id === loc)?.name || '',
+            basis, hint: p.hint || '', rest: p.rest || '', plannedDevice: p.deviceLabel || data.devices.find(d => d.id === p.deviceId)?.name || '', plannedBasis: p.basis, note: '', skipped: false,
+            sets: p.sets.map(t => set(t, basis, 'planned')) };
+    });
+    return { id: id(), templateId: t.id, name: t.name, date: day(), created: now(), updated: now(), state: 'active', locationId, locationName: data.locations.find(l => l.id === locationId)?.name || '', note: '', cursor: 0,
+        planSnapshot: { templateId: t.id, name: t.name, weekId: t.weekId || null, hint: t.hint || '', items: t.items.map(p => ({ ...clone(p), name: p.label || data.exercises.find(e => e.id === p.exerciseId)?.name || 'Übung', deviceName: data.devices.find(d => d.id === p.deviceId)?.name || '', locationName: data.locations.find(l => l.id === p.locationId)?.name || '' })) }, items };
+}
+// Session-local deviations are append-only audit entries. The imported template and snapshot never change.
+export const REASONS = { busy:'Gerät besetzt', unavailable:'Gerät / Übung nicht verfügbar', test:'Alternative ausprobieren', discomfort:'Unangenehme Ausführung / Beschwerden', preference:'Persönliche Präferenz', flow:'Trainingsablauf angepasst', correction:'Zuordnung korrigiert', other:'Sonstiger Grund' };
+export const planItem = (session,x) => session.planSnapshot.items.find(p=>p.id===x.plannedItemId);
+export const hasWork = x => x.sets.some(v=>v.skipped || status(v,v.basis)!=='Geplant / nicht dokumentiert');
+export const pendingSets = x => x.sets.filter(v=>!v.skipped && status(v,v.basis)==='Geplant / nicht dokumentiert');
+export function targetApplies(session,x,basis=x.basis) {
+    const p=planItem(session,x);
+    if(!p||p.exerciseId!==x.exerciseId||basis!==p.basis||basis==='unknown')return false;
+    if(p.basis==='none'&&!p.deviceId&&!x.deviceId)return true;
+    return !!p.deviceId&&!!p.locationId&&p.deviceId===x.deviceId&&p.locationId===x.locationId;
+}
+export function deviceReasonRequired(session,x,d) {
+    if((d?.id??null)===x.deviceId)return false;
+    const p=planItem(session,x);
+    return !!x.deviceId || p?.exerciseId===x.exerciseId && (!!p.deviceId && d?.id!==p.deviceId || !p.deviceId && !!p.deviceLabel && d?.name?.trim().toLowerCase()!==p.deviceLabel.trim().toLowerCase());
+}
+function validateReason(reason,note) {
+    if(!Object.hasOwn(REASONS,reason))throw Error('Bitte einen Grund auswählen.');
+    if(typeof note!=='string'||note.length>5000)throw Error('Die Begründung ist zu lang.');
+}
+function appendDeviation(s,x,kind,from,to,reason,note) {
+    validateReason(reason,note);
+    const v={id:id(),at:now(),kind,itemId:x.id,plannedItemId:x.plannedItemId,exerciseId:x.exerciseId,from,to,reason,note:note.trim()};
+    (s.deviations??=[]).push(v);
+    return v;
+}
+const equipmentLabel=x=>x.deviceName||'Nicht angegeben';
+function splitPending(s,i) {
+    const old=s.items[i],remaining=pendingSets(old);
+    if(!remaining.length)throw Error('Keine offenen Sätze mehr. Bei Bedarf einen Zusatzsatz hinzufügen.');
+    old.sets=old.sets.filter(v=>!remaining.includes(v));
+    const next={...clone(old),id:id(),sets:remaining,note:'',skipped:false};
+    s.items.splice(i+1,0,next);
+    return i+1;
+}
+// Correction is explicit: never silently reassign completed performance to another machine.
+export function changeDevice(s,i,d,{reason=null,note='',correction=false}={}) {
+    let x=s.items[i];
+    if(!x)throw Error('Übung fehlt.');
+    if(d&&d.locationId!==x.locationId)throw Error('Gerät gehört zu einem anderen Standort.');
+    if((d?.id??null)===x.deviceId)return i;
+    const before=equipmentLabel(x),required=deviceReasonRequired(s,x,d)||hasWork(x);
+    if(required)validateReason(reason,note);
+    if(hasWork(x)&&!correction)i=splitPending(s,i);
+    x=s.items[i];
+    x.deviceId=d?.id??null;x.deviceName=d?.name??'';
+    if(d){x.basis=d.basis;x.sets.forEach(v=>v.basis=d.basis);}
+    if(required)appendDeviation(s,x,correction?'correction':'device',before,equipmentLabel(x),reason,note);
+    return i;
+}
+export function substituteExercise(s,i,e,{reason,note=''}={}) {
+    let x=s.items[i];if(!x||!e?.id||!e.name?.trim())throw Error('Bitte eine Ersatzübung wählen.');
+    if(x.exerciseId===e.id)throw Error('Bitte eine andere Übung auswählen.');
+    validateReason(reason,note);
+    const before=x.name+(x.deviceName?' ('+x.deviceName+')':'');
+    if(hasWork(x))i=splitPending(s,i);
+    x=s.items[i];const p=planItem(s,x);
+    x.exerciseId=e.id;x.name=e.name;x.deviceId=null;x.deviceName='';x.basis='unknown';x.skipped=false;
+    x.hint=p?.exerciseId===e.id?p.hint||'':'';x.rest=p?.exerciseId===e.id?p.rest||'':'';
+    x.sets.forEach(v=>v.basis='unknown');
+    appendDeviation(s,x,'exercise',before,e.name,reason,note);
+    return i;
+}
+export function moveExercise(s,from,to,{reason,note=''}={}) {
+    if(!Number.isInteger(from)||!Number.isInteger(to)||!s.items[from]||!s.items[to])throw Error('Ungültige Position.');
+    if(from===to)return from;
+    validateReason(reason,note);
+    const [x]=s.items.splice(from,1);s.items.splice(to,0,x);
+    appendDeviation(s,x,'order',x.name+' · Position '+(from+1),x.name+' · Position '+(to+1),reason,note);
+    return to;
+}
+export function wheelParts(kind,actual,suggestion=null) {
+    const valid=v=>Number.isFinite(v)&&v>=0&&v<=100000;
+    const start=valid(actual)?actual:valid(suggestion)?Math.floor(suggestion):0;
+    const scale=kind==='reps'?2:10;
+    const rounded=Math.round(start*scale),whole=Math.floor(rounded/scale),fraction=rounded%scale;
+    const defaultMax=kind==='reps'?30:60,step=kind==='reps'?10:20;
+    const max=Math.min(whole+300,Math.max(defaultMax,Math.ceil((whole+Math.max(step,whole*.25))/step)*step));
+    const min=Math.max(0,whole-200,max-500);
+    return {whole, fraction, scale, min:Math.min(whole,min),max:Math.max(whole,max),exact:actual==null||rounded/scale===actual};
+}
+export function exerciseState(x) {
+    if (x.skipped || (x.sets.length && x.sets.every(v => v.skipped))) return 'skipped';
+    if (x.sets.length && x.sets.every(v => v.skipped || status(v,v.basis) === 'Dokumentiert')) return x.sets.some(v => v.skipped) ? 'partial' : 'complete';
+    return x.sets.some(v => v.skipped || status(v,v.basis) !== 'Geplant / nicht dokumentiert') ? 'started' : 'open';
+}
+export const resolvedExercise = x => ['complete','partial','skipped'].includes(exerciseState(x));
+export function reportIssues(data, from, to) {
+    const issues = [];
+    const add = (s,x,index,message,field) => issues.push({sessionId:s.id, exerciseIndex:x, setIndex:index, message,field,date:s.date,unit:s.name});
+    for (const s of data.sessions.filter(s => s.date >= from && s.date <= to).sort((a,b) => a.date.localeCompare(b.date))) {
+        if (s.state === 'active') add(s,null,null,'Training noch nicht abgeschlossen','finish');
+        if (!s.locationId) add(s,null,null,'Trainingsstandort fehlt','location');
+        s.items.forEach((x,i) => {
+            if (x.skipped) return;
+            const relevant = x.sets.some(v => !v.skipped);
+            if (!x.sets.length) add(s,i,null,x.name + ': keine Sätze','exercise');
+            if (relevant && !x.deviceId && x.sets.some(v=>!v.skipped && v.basis!=='none')) add(s,i,null,x.name + ': Gerät nicht angegeben','device');
+            if (relevant && !x.locationId && s.locationId) add(s,i,null,x.name + ': Standort fehlt','device');
+            const groupUnknown=x.basis==='unknown'&&x.sets.some(v=>!v.skipped)&&x.sets.filter(v=>!v.skipped).every(v=>v.basis==='unknown');
+            if(groupUnknown)add(s,i,null,x.name + ': Gewichtsbezugsart fehlt','device');
+            x.sets.forEach((v,j) => {
+                if (v.skipped) return;
+                const missing = ['weight','reps','rir'].filter(k => !(k === 'weight' && v.basis === 'none') && (v[k] == null || legacyUnrecorded(k,v.raw?.[k] ?? '',v[k]) || !parseActual(k,v.raw?.[k] ?? fmt(v[k])).valid));
+                if (v.basis === 'unknown' && !groupUnknown) missing.push('basis');
+                if (missing.length) {
+                    const labels = {weight:'kg',reps:'Wdh.',rir:'RIR',basis:'Gewichtsbezugsart'};
+                    add(s,i,j,x.name + ' · Satz ' + (j+1) + ': ' + missing.map(k => labels[k]).join(', ') + ' fehlt / prüfen',missing[0]);
+                }
+            });
+        });
+    }
+    return issues;
+}
+export function reference(sessions, current, ex, index) { const currentBasis = ex.sets[index]?.basis ?? ex.basis; if (!ex.deviceId || !ex.locationId || currentBasis === 'unknown')
     return null; const matches = sessions.filter(s => s.id !== current.id && s.state === 'done' && (s.date < current.date || (s.date === current.date && s.created < current.created))).sort((a, b) => b.date.localeCompare(a.date) || b.created.localeCompare(a.created)); for (const s of matches) {
     for (const x of s.items) {
         if (x.exerciseId !== ex.exerciseId || x.deviceId !== ex.deviceId || x.locationId !== ex.locationId || x.skipped)
@@ -91,7 +232,7 @@ const targetWeight = v => nonneg(v) || canonical(v, parseTargetWeight);
 const validDate = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v)) && new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v;
 export function validateBackup(b) {
     const fail = m => { throw new Error('Ungültiges Backup: ' + m); };
-    if (!b || b.format !== 'TrainingLog' || ![1, VERSION].includes(b.version) || !text(b.exportedAt) || !b.data)
+    if (!b || b.format !== 'TrainingLog' || ![1, 2, 3, VERSION].includes(b.version) || !text(b.exportedAt) || !b.data)
         fail('Format oder Schema-Version');
     const d = b.data;
     const legacy = b.version === 1;
@@ -118,9 +259,10 @@ export function validateBackup(b) {
         check(a && text(a.id) && a.id && !seen.has(a.id), 'Unter-ID');
         seen.add(a.id);
     } };
+    const archiveText = (r,k) => {if(r[k]!=null) check(text(r[k]),k);};
     const tar = t => { check(t && text(t.id) && t.id && optional(t.weight, legacy ? nonneg : targetWeight) && text(t.reps) && text(t.rir), 'Zielwerte'); };
     const planned = p => { rel('exercises', p.exerciseId); rel('locations', p.locationId, true); rel('devices', p.deviceId, true); if (p.deviceId)
-        check(maps.devices.get(p.deviceId).locationId === p.locationId, 'Plangerätestandort'); basis(p.basis); fields(p, ['hint']); ids(p.sets); p.sets.forEach(tar); };
+        check(maps.devices.get(p.deviceId).locationId === p.locationId, 'Plangerätestandort'); basis(p.basis); fields(p, ['hint']); for(const k of ['label','deviceLabel','rest'])archiveText(p,k); ids(p.sets); p.sets.forEach(tar); };
     for (const k of ['plans', 'templates', 'exercises', 'locations', 'devices', 'scales'])
         for (const r of d[k])
             name(r);
@@ -140,6 +282,11 @@ export function validateBackup(b) {
         for (const p of r.items)
             planned(p);
     }
+    for(const r of d.plans.filter(p=>p.id.startsWith('week:'))) {
+        check(validDate(r.from)&&validDate(r.to)&&r.from<=r.to&&text(r.importedAt)&&Array.isArray(r.templates)&&r.source?.format==='TrainingLogPlan','Planarchiv');
+        ids(r.templates);
+        for(const t of r.templates){rel('templates',t.id);name(t);ids(t.items);t.items.forEach(planned);}
+    }
     check(d.sessions.filter(s => s.state === 'active').length <= 1, 'Mehrere aktive Trainings');
     for (const r of d.sessions) {
         rel('templates', r.templateId);
@@ -151,6 +298,10 @@ export function validateBackup(b) {
         rel('templates', r.planSnapshot.templateId);
         ids(r.planSnapshot.items);
         r.planSnapshot.items.forEach(p => { planned(p); name(p); fields(p, ['deviceName', 'locationName']); });
+        if(r.deviations!=null){
+            ids(r.deviations);
+            for(const v of r.deviations){fields(v,['at','kind','itemId','plannedItemId','exerciseId','from','to','reason','note']);check(Number.isFinite(Date.parse(v.at))&&['device','exercise','order','correction'].includes(v.kind)&&Object.hasOwn(REASONS,v.reason)&&v.note.length<=5000,'Planabweichung');rel('exercises',v.exerciseId);check(r.planSnapshot.items.some(p=>p.id===v.plannedItemId),'Abweichungsplan');}
+        }
         ids(r.items);
         check(r.cursor < Math.max(1, r.items.length), 'Übungsposition');
         for (const x of r.items) {
@@ -159,9 +310,9 @@ export function validateBackup(b) {
             rel('devices', x.deviceId, true);
             if (x.deviceId)
                 check(maps.devices.get(x.deviceId).locationId === x.locationId, 'Gerätestandort');
-            check(text(x.plannedItemId) && r.planSnapshot.items.some(p => p.id === x.plannedItemId && p.exerciseId === x.exerciseId), 'Ursprüngliche Planübung');
+            check(text(x.plannedItemId) && r.planSnapshot.items.some(p => p.id === x.plannedItemId && (p.exerciseId === x.exerciseId || (r.deviations||[]).some(v=>v.kind==='exercise'&&v.plannedItemId===p.id&&v.exerciseId===x.exerciseId))), 'Ursprüngliche Planübung');
             name(x);
-            fields(x, ['locationName', 'deviceName', 'hint', 'note']);
+            fields(x, ['locationName', 'deviceName', 'hint', 'note']); for(const k of ['rest','plannedDevice'])archiveText(x,k); if(x.plannedBasis!=null)basis(x.plannedBasis);
             basis(x.basis);
             check(typeof x.skipped === 'boolean', 'Übungsstatus');
             ids(x.sets);
@@ -205,11 +356,23 @@ export function report(data, from, to) { if (!from || !to || from > to)
     }
     for (const s of data.sessions.filter(s => s.date === date).sort((a, b) => a.created.localeCompare(b.created))) {
         out.push(`\n${s.name.toUpperCase()} | ${s.state === 'done' ? 'Abgeschlossen' : 'Begonnen'}`, `Standort: ${s.locationName || 'Nicht angegeben'}`);
+        if (s.planSnapshot.hint) out.push('Coach-Hinweise: ' + s.planSnapshot.hint);
+        if(s.deviations?.length){
+            out.push('Planabweichungen (in zeitlicher Reihenfolge):');
+            const kinds={device:'Gerätewechsel',exercise:'Ersatzübung',order:'Reihenfolge',correction:'Korrektur'};
+            for(const v of s.deviations)out.push('– '+kinds[v.kind]+': '+v.from+' → '+v.to+' | Grund: '+REASONS[v.reason]+(v.note?' | '+v.note:''));
+            if(s.deviations.some(v=>v.kind==='order'))out.push('Geplante Reihenfolge: '+s.planSnapshot.items.map(p=>p.name).join(' → '),'Dokumentierte Reihenfolge: '+s.items.map(x=>x.name).join(' → '));
+        }
         for (const x of s.items) {
             out.push(`\nÜbung: ${x.name}${x.skipped ? ' (übersprungen)' : ''}`, `Gerät: ${x.deviceName || 'Nicht angegeben'} | Standort: ${x.locationName || 'Nicht angegeben'} | ${TYPES[x.basis]}`);
             if (x.hint)
                 out.push('Planhinweis: ' + x.hint);
-            x.sets.forEach((v, i) => { out.push(`Satz ${i + 1}${v.origin === 'extra' ? ' (Zusatzsatz)' : ''} – ${x.skipped ? 'Übung übersprungen; ' : ''}${status(v, v.basis)}${v.basis !== x.basis ? ' | ' + TYPES[v.basis] : ''} | Vorgabe: ${goals(v.target)}`, `  Tatsächlich: ${v.weight == null && v.basis === 'none' ? 'Nicht zutreffend' : fmt(v.weight) + (v.weight != null ? ' kg' : '')} | ${fmt(v.reps)} Wdh. | ${fmt(v.rir)} RIR`); });
+            if (x.rest) out.push('Satzpause: ' + x.rest);
+            const planned=planItem(s,x);
+            if (planned&&planned.exerciseId!==x.exerciseId)out.push('Ersatz für: '+planned.name);
+            if (x.plannedDevice || x.plannedBasis) out.push('Ursprüngliche Vorgabe bezogen auf: ' + (x.plannedDevice || planned?.name || x.name) + ' | ' + TYPES[x.plannedBasis ?? x.basis]);
+            if(!targetApplies(s,x))out.push('Keine gerätespezifische Coach-Vorgabe für diese tatsächliche Übung / dieses Gerät. Ursprüngliche Ziele nur zur Einordnung.');
+            x.sets.forEach((v, i) => { out.push(`Satz ${i + 1}${v.origin === 'extra' ? ' (Zusatzsatz)' : ''} – ${x.skipped ? 'Übung übersprungen; ' : ''}${status(v, v.basis)}${v.basis !== x.basis ? ' | ' + TYPES[v.basis] : ''} | ${targetApplies(s,x,v.basis)?'Vorgabe':'Ursprüngliche Vorgabe (nicht übertragen)'}: ${goals(v.target)}`, `  Tatsächlich: ${v.weight == null && v.basis === 'none' ? 'Nicht zutreffend' : fmt(v.weight) + (v.weight != null ? ' kg' : '')} | ${fmt(v.reps)} Wdh. | ${fmt(v.rir)} RIR`); });
             if (x.note)
                 out.push('Übungsnotiz: ' + x.note);
         }
