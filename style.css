@@ -264,3 +264,6 @@ button.unit .unit-status{line-height:1.35}
 .pair-card .numeric input:focus{outline-offset:-2px}
 @media(max-width:480px){html{scrollbar-width:none}
 html::-webkit-scrollbar{display:none}}
+
+/* Only the page pan is locked. Pinch zoom and the separate picker stay available. */
+main:has(.numeric input[data-field]:focus:not([readonly]):not(:disabled)){touch-action:pinch-zoom}

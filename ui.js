@@ -93,6 +93,26 @@ function captureControl(x,apply){
   p(separate?'Gewicht, Wiederholungen und RIR für jede Seite einzeln eintragen.':'Ein Eintrag für den ganzen Satz.'),error);
 }
 const sideName=v=>v.side==='left'?'Links':'Rechts';
+// Block the swipe before the page moves. No scroll-position resets on touch.
+const setField='main .numeric input[data-field]:not([readonly]):not(:disabled)';
+function guardSetSwipe(event){
+ if(event.cancelable && event.touches.length===1 && !activeDialog &&
+    document.activeElement?.matches?.(setField) && !event.target.closest?.('dialog')){
+    event.preventDefault();
+ }
+}
+document.addEventListener?.('focusin',event=>{
+ if(event.target.matches?.(setField))
+    document.addEventListener('touchmove',guardSetSwipe,{capture:true,passive:false});
+});
+document.addEventListener?.('focusout',()=>{
+ document.removeEventListener('touchmove',guardSetSwipe,true);
+});
+document.addEventListener?.('click',event=>{
+ const field=document.activeElement;
+ if(field?.matches?.(setField) && !event.target.closest?.('input,textarea,select,button,label,a,summary,dialog'))
+    field.blur();
+});
 function keepVisible(){
  const n=document.activeElement;if(!n?.matches?.('.numeric input'))return;
  const view=window.visualViewport,rect=n.getBoundingClientRect(),top=(view?.offsetTop||0)+75,bottom=(view?.offsetTop||0)+(view?.height||window.innerHeight)-24;
@@ -102,8 +122,10 @@ const exercisesText=n=>n+(n===1?' Übung':' Übungen');
 function unitState(value){
  return el('span',{class:'unit-status'},({done:'✓ Erledigt',next:'Als Nächstes',skipped:'– Ausgelassen',active:'Begonnen',open:'Offen'})[value]);
 }
+let keyboardSettle;
 function keyboardViewport(){
-    requestAnimationFrame(keepVisible);
+    clearTimeout(keyboardSettle);
+    keyboardSettle=setTimeout(keepVisible,120);
     const vv=window.visualViewport;
     document.body.classList.toggle('keyboard-open',!!vv&&window.innerHeight-vv.height>140);
 }
@@ -923,7 +945,7 @@ function settings() { const master = (k, label, fields) => { const entry = (r, i
 } if (k === 'devices' && !r.locationId) {
     toast('Bitte Standort auswählen.');
     return;
-} persist(k, r); render(); toast('Eintrag übernommen.'); }, 'full')); }; const fresh = { id: M.id(), name: '', ...(k === 'locations' ? { chain: '' } : k === 'devices' ? { locationId: null, basis: 'machine', manufacturer: '', model: '', note: '', exerciseIds: [] } : {}) }; return card(h(label), ...data[k].map(r => { const edit = M.clone(r); return el('details', {}, el('summary', {}, r.name+(r.archived?' · Archiv':'')), entry(edit)); }), entry(fresh, true)); }; const named = r => input('Name', r.name, v => r.name = v); const prefs = data.settings[0]; return [...title('Einstellungen', 'Version 2.1.1 · Stammdaten und Datensicherung'), card(h('Datenspeicherung'), p(offline ? 'Offline-Paket eingerichtet.' : 'Offline-Paket noch nicht bestätigt.'), p('Alle Trainingsdaten bleiben lokal. Das Löschen von Website-Daten, eine Neuinstallation, ein Gerätewechsel oder eine andere Web-App-Adresse können zum Verlust führen. Safari und die Home-Bildschirm-App können getrennte Datenbestände haben.'), !navigator.locks ? p('Dieser Browser unterstützt keine Schreibsperre zwischen Tabs. Nur eine Instanz gleichzeitig verwenden.') : null, p('Regelmäßig JSON-Backups sichern. Diese enthalten persönliche Daten und sind nicht verschlüsselt.'), button('Dauerhafte Speicherung anfragen', async () => { try {
+} persist(k, r); render(); toast('Eintrag übernommen.'); }, 'full')); }; const fresh = { id: M.id(), name: '', ...(k === 'locations' ? { chain: '' } : k === 'devices' ? { locationId: null, basis: 'machine', manufacturer: '', model: '', note: '', exerciseIds: [] } : {}) }; return card(h(label), ...data[k].map(r => { const edit = M.clone(r); return el('details', {}, el('summary', {}, r.name+(r.archived?' · Archiv':'')), entry(edit)); }), entry(fresh, true)); }; const named = r => input('Name', r.name, v => r.name = v); const prefs = data.settings[0]; return [...title('Einstellungen', 'Version 2.1.2 · Stammdaten und Datensicherung'), card(h('Datenspeicherung'), p(offline ? 'Offline-Paket eingerichtet.' : 'Offline-Paket noch nicht bestätigt.'), p('Alle Trainingsdaten bleiben lokal. Das Löschen von Website-Daten, eine Neuinstallation, ein Gerätewechsel oder eine andere Web-App-Adresse können zum Verlust führen. Safari und die Home-Bildschirm-App können getrennte Datenbestände haben.'), !navigator.locks ? p('Dieser Browser unterstützt keine Schreibsperre zwischen Tabs. Nur eine Instanz gleichzeitig verwenden.') : null, p('Regelmäßig JSON-Backups sichern. Diese enthalten persönliche Daten und sind nicht verschlüsselt.'), button('Dauerhafte Speicherung anfragen', async () => { try {
         const ok = await navigator.storage?.persist?.();
         toast(ok ? 'Browser meldet dauerhaften Speichermodus. Backup weiterhin empfohlen.' : 'Speicherschutz nicht gewährt oder nicht unterstützt.');
     }
@@ -957,7 +979,7 @@ function settings() { const master = (k, label, fields) => { const entry = (r, i
         } } }))), master('locations', 'Fitnessstudio-Standorte', r => [named(r), input('Fitnessstudiokette (optional)', r.chain, v => r.chain = v)]), master('devices', 'Geräte', (r, isNew) => [named(r), isNew ? select('Standort', r.locationId, byName('locations'), v => r.locationId = v) : p('Standort: ' + locName(r.locationId) + ' (fest; für anderes Gerät neuen Eintrag anlegen)'), input('Hersteller', r.manufacturer, v => r.manufacturer = v), input('Modell', r.model, v => r.model = v), select('Standard-Gewichtsbezugsart', r.basis, optsBasis(), v => r.basis = v, false), r.archived?p('Historisches Gerät: '+(r.archiveReason||'Für neue Trainings ausgeblendet.'),'warning'):null,r.catalogNote?p(r.catalogNote):null,r.targetGroup?p('Coach-Gruppe: '+r.targetGroup+' · nur für Vorgaben, nicht für Historie.'):null,note('Gerätenotizen', r.note, v => r.note = v), p('Zugeordnete Übungen'), ...data.exercises.map(x => el('label', {}, div('row', el('input', { type: 'checkbox', checked: r.exerciseIds.includes(x.id), onchange: e => { if (e.target.checked)
                 r.exerciseIds.push(x.id);
             else
-                r.exerciseIds = r.exerciseIds.filter(v => v !== x.id); } }), x.name)))]), master('scales', 'Waagen', r => [named(r)]), card(h('Installation auf dem iPhone'), p('In Safari die HTTPS-Adresse öffnen, Teilen → Zum Home-Bildschirm → Als Web-App öffnen (falls angezeigt). Anschließend die App über das neue Symbol starten und warten, bis das Offline-Paket eingerichtet ist.'), p('Bei Wechsel von Safari zur Home-Bildschirm-App: Backup in Safari exportieren, in der installierten App importieren. Danach ausschließlich diese App verwenden.')), p('TrainingLog · Version 2.1.1 · Ohne Konto, Tracking oder Cloud.')]; }
+                r.exerciseIds = r.exerciseIds.filter(v => v !== x.id); } }), x.name)))]), master('scales', 'Waagen', r => [named(r)]), card(h('Installation auf dem iPhone'), p('In Safari die HTTPS-Adresse öffnen, Teilen → Zum Home-Bildschirm → Als Web-App öffnen (falls angezeigt). Anschließend die App über das neue Symbol starten und warten, bis das Offline-Paket eingerichtet ist.'), p('Bei Wechsel von Safari zur Home-Bildschirm-App: Backup in Safari exportieren, in der installierten App importieren. Danach ausschließlich diese App verwenden.')), p('TrainingLog · Version 2.1.2 · Ohne Konto, Tracking oder Cloud.')]; }
 async function acquireWriter() { if (!navigator.locks)
     return true; return new Promise((resolve, reject) => { navigator.locks.request('traininglog-writer', { ifAvailable: true }, lock => { resolve(!!lock); return lock ? new Promise(() => { }) : undefined; }).catch(reject); }); }
 async function init() { try {
