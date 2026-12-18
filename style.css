@@ -231,7 +231,9 @@ body:has(.numeric input:focus) main{padding-bottom:60vh}
 .pair-side .numeric-field label{display:block;flex:1;margin:0;padding:0;min-width:0}
 .pair-side .numeric input{display:block;min-height:44px;height:calc(3rem - 2px);margin:0;border:0;border-radius:10px;background:transparent;color:#fff;padding-inline:0;width:100%;font-size:1.08rem}
 .pair-side .numeric input.linked{color:#d4b7ff}
-.pair-side .wheel-trigger{width:44px;min-height:44px;padding:0;margin:0;color:var(--blue);font-size:1.25rem;border-radius:0 9px 9px 0;background:#ffffff09;line-height:1}
+/* Gezeichneter Pfeil verhindert die Emoji-Darstellung auf iOS. */
+.pair-side .wheel-trigger::before{content:"";display:block;width:8px;height:8px;box-sizing:border-box;border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-2px) rotate(45deg);pointer-events:none}
+.pair-side .wheel-trigger{display:grid;place-items:center;width:44px;min-height:44px;padding:0;margin:0;color:var(--blue);font-size:1.25rem;border-radius:0 9px 9px 0;background:#ffffff09;line-height:1}
 .pair-side .numeric input[aria-invalid=true]{box-shadow:inset 0 0 0 2px #ff9191}
 .pair-side .error:empty,.short-metric{display:none}
 .pair-card .history,.pair-card .hint,.pair-card .delta{font-size:.8rem;line-height:1.4;margin:5px 0;color:#dfd3f0}
