@@ -29,7 +29,7 @@ function updateSave() { save.textContent = failed.size ? 'Speicherfehler – ant
     failed.delete(f.key);
     persistMany(f.entries.map(([k, v]) => [k, lookup(k, v.id) || v]));
 } } : null; }
-function persistMany(entries) { const copies = entries.map(([k, v]) => [k, M.clone(v)]); for (const [k, v] of entries) {
+function persistMany(entries) { prepared=null; const copies = entries.map(([k, v]) => [k, M.clone(v)]); for (const [k, v] of entries) {
     const a = data[k], i = a.findIndex(r => r.id === v.id);
     if (i < 0)
         a.push(v);
@@ -57,7 +57,7 @@ const active = () => data.sessions.find(s => s.state === 'active');
 const byName = k => data[k].map(r => [r.id, r.name]);
 const optsBasis = () => Object.entries(M.TYPES);
 const locName = id => lookup('locations', id)?.name || '';
-function input(label, value, onchange, { type = 'text', mode, placeholder = '', numeric = false, integer = false, allowRir = false, positive = false, parser = null, legacyPending = false, errorText = 'Ungültige Zahl' } = {}) { const err = el('span', { class: 'error' }); const n = el('input', { type, value: value ?? '', inputmode: mode, placeholder, autocomplete: 'off', 'aria-label': label, [type === 'date' ? 'onchange' : 'oninput']: e => { const v = e.target.value; if (numeric) {
+function input(label, value, onchange, { type = 'text', mode, placeholder = '', numeric = false, integer = false, allowRir = false, positive = false, shortLabel=label, parser = null, legacyPending = false, errorText = 'Ungültige Zahl' } = {}) { const err = el('span', { class: 'error' }); const n = el('input', { type, value: value ?? '', inputmode: mode, placeholder, autocomplete: 'off', 'aria-label': label, [type === 'date' ? 'onchange' : 'oninput']: e => { const v = e.target.value; if (numeric) {
         const r = parser ? parser(v) : M.parse(v, integer, allowRir);
         if (positive && !(r.value > 0))
             r.valid = false;
@@ -69,7 +69,7 @@ function input(label, value, onchange, { type = 'text', mode, placeholder = '', 
         onchange(v); } }); if (numeric && (legacyPending || !(parser ? parser(value ?? '') : M.parse(value ?? '', integer, allowRir)).valid)) {
     n.setAttribute('aria-invalid', 'true');
     err.textContent = legacyPending ? 'Alter, nicht gespeicherter Wert – bitte neu eingeben.' : errorText;
-} return el('label', {}, label, n, err); }
+} return el('label', {}, shortLabel, n, err); }
 function select(label, value, options, fn, empty = true, emptyLabel = 'Nicht angegeben') { const n = el('select', { 'aria-label': label, onchange: e => fn(e.target.value || null) }); if (empty)
     n.append(el('option', { value: '' }, emptyLabel)); for (const [v, t] of options)
     n.append(el('option', { value: v }, t)); n.value = value ?? ''; return el('label', {}, label, n); }
@@ -177,14 +177,14 @@ function openRirPicker(actual,onApply,onManual){
 const displayDate = s => M.dateDE(s);
 function changeTab(t) { tab = t; sessionId = null; planId = null; render(); window.scrollTo(0, 0); }
 function render() { if (!data)
-    return; $('#nav').replaceChildren(...[['Training', '◉'], ['Trainingsplan', '▤'], ['Verlauf', '◷'], ['Bericht', '▧'], ['Einstellungen', '⚙']].map(([t, ico]) => el('button', { 'aria-current': tab === t || (tab === 'Zusatzinformationen' && t === 'Training') ? 'page' : null, onclick: () => changeTab(t) }, el('span', { 'aria-hidden': 'true' }, ico), t))); main.replaceChildren(); let v; if (sessionId) {
+    return; if(healthTicker!=null){clearInterval(healthTicker);healthTicker=null;} $('#nav').replaceChildren(...[['Training', '◉'], ['Trainingsplan', '▤'], ['Verlauf', '◷'], ['Bericht', '▧'], ['Einstellungen', '⚙']].map(([t, ico]) => el('button', { 'aria-current': tab === t || (['Zusatzinformationen','Gesundheit','Gewicht'].includes(tab) && t === 'Training') ? 'page' : null, onclick: () => changeTab(t) }, el('span', { 'aria-hidden': 'true',class:'nav-icon' }), t))); main.replaceChildren(); let v; if (sessionId) {
     const s = lookup('sessions', sessionId);
     if (s)
         v = sessionView(s);
     else
         sessionId = null;
 } if (!v)
-    v = ({ Training: home, Trainingsplan: plans, Verlauf: history, Bericht: reports, Einstellungen: settings, Zusatzinformationen: additional }[tab])(); main.append(...v.flat(Infinity).filter(Boolean)); }
+    v = ({ Training: home, Trainingsplan: plans, Verlauf: history, Bericht: reports, Einstellungen: settings, Zusatzinformationen: additional, Gesundheit: healthScreen, Gewicht:()=>[button('‹ Training',()=>changeTab('Training'),'link'),...title('Morgengewicht'),daily()] }[tab])(); main.append(...v.flat(Infinity).filter(Boolean)); }
 function openSession(s, issue = null) {
     if(M.autoAssignOpenDevices(s,data))persist('sessions',s);
     sessionId = s.id; focusIssue = issue; render();
@@ -237,11 +237,14 @@ function home() {
     const inWeek=s=>!plan||(s.date>=plan.from&&s.date<=plan.to);
     const completed=new Set(data.sessions.filter(s=>s.state==='done'&&inWeek(s)).map(s=>s.templateId));
     const skipped=new Set(data.sessions.filter(s=>s.state==='skipped'&&inWeek(s)).map(s=>s.templateId));
-    return [...title('Training', planSubtitle()),
+    return [div('date-line',new Date().toLocaleDateString('de-DE',{weekday:'long',day:'numeric',month:'long'})),el('h1',{},'Heute'),
         a?card(div('eyebrow','AKTIVES TRAINING'),h(a.name),p(displayDate(a.date)+' · '+(a.locationName||'Standort offen')),button('Training fortsetzen',()=>openSession(a),'primary full')):null,
-        !a&&configured?card(select('Trainingsstandort',location,byName('locations'),v=>{location=v;const prefs=data.settings[0];prefs.lastLocationId=v;persist('settings',prefs);}),p('Gilt für alle Übungen dieser Einheit. Geräte werden automatisch zugeordnet.'),!data.locations.length?button('Standort anlegen',()=>changeTab('Einstellungen'),'full'):null):null,
+        healthHome(),
+        new Date().getDay()===0?button('Sonntagsbericht prüfen  ›',()=>{period=M.range('current');changeTab('Bericht');},'full primary'):null,
+        configured?div('row between section-title',h('Training'),el('small',{},planSubtitle())):null,
+        !a&&configured?div('location-row',select('Trainingsstandort',location,byName('locations'),v=>{location=v;const prefs=data.settings[0];prefs.lastLocationId=v;persist('settings',prefs);}),!data.locations.length?button('Standort anlegen',()=>changeTab('Einstellungen'),'full'):null):null,
         !configured?card(h('Dein erster Wochenplan'),p('Importiere die Trainingsplandatei deines Coaches. Übungen, Sätze und Vorgaben werden automatisch eingerichtet.'),button('Trainingsplan importieren',()=>changeTab('Trainingsplan'),'primary full')):null,
-        div('grid',data.templates.slice().sort((a,b)=>M.UNITS.indexOf(a.name)-M.UNITS.indexOf(b.name)).map(t=>{
+        configured?div('grid units',data.templates.slice().sort((a,b)=>M.UNITS.indexOf(a.name)-M.UNITS.indexOf(b.name)).map(t=>{
             const last=data.sessions.filter(s=>s.templateId===t.id&&s.state==='done').sort((a,b)=>b.date.localeCompare(a.date))[0];
             return el('button',{class:'unit '+(completed.has(t.id)?'unit-done':skipped.has(t.id)?'unit-skipped':''),disabled:!!a,onclick:()=>action(async()=>{
                 if(!t.items.length){tab='Trainingsplan';planId=null;render();toast('Bitte zuerst einen Wochenplan importieren.');return;}
@@ -251,11 +254,107 @@ function home() {
                 const s=await DB.start(db,M.snapshot(t,data,location));if(!lookup('sessions',s.id))data.sessions.push(s);openSession(s);
             })},div('row between',el('strong',{},t.name),completed.has(t.id)?el('span',{class:'green','aria-label':'Diese Woche dokumentiert'},'✓'):skipped.has(t.id)?el('span',{class:'muted','aria-label':'Diese Woche ausgelassen'},'–'):null),
             el('small',{},t.items.length+' Übungen · '+t.items.reduce((n,x)=>n+x.sets.length,0)+' Sätze'),el('small',{},skipped.has(t.id)&&!completed.has(t.id)?'Diese Woche ausgelassen':last?'Letztes: '+displayDate(last.date):'Noch nicht trainiert'));
-        })),
+        })):null,
         configured&&!a?button('Training auslassen',()=>skipDialog(null,location),'full subtle'):null,
-        card(div('row between',h('Zusatzinformationen'),button('Öffnen ›',()=>changeTab('Zusatzinformationen'),'link'))),daily()];
+        button('Notizen & Regeneration  ›',()=>{selectedDay=M.day();changeTab('Zusatzinformationen');},'full subtle')];
 }
-function daily() { const weights = data.weights.filter(w => w.date === selectedDay); let wDraft = '', scaleDraft = data.weights.slice().sort((a,b)=>b.date.localeCompare(a.date)).find(w=>w.scaleId)?.scaleId ?? (data.scales.length===1?data.scales[0].id:null), nDraft = ''; return card(h('Tagesprotokoll'), input('Datum', selectedDay, v => { if (v) {
+let healthDate=M.day(),healthTicker=null;
+let healthMode='am';
+function openHealth(mode){
+    healthDate=M.day();
+    healthMode=mode||((data.settings[0].healthMeasurements??[]).find(m=>m.date===healthDate&&M.healthSeconds(m.timerUntil))?.slot??(new Date().getHours()<14?'am':'pm'));
+    changeTab('Gesundheit');
+}
+function healthHome(){
+    const x=M.healthProgress(data),today=M.day(),logged=data.weights.filter(w=>w.date===today);
+    const item=(name,value,fn,cls)=>button([el('small',{},name),el('strong',{},value)],fn,'metric '+cls);
+    const rows=data.settings[0].healthMeasurements??[];
+    const dayCells=Array.from({length:7},(_,i)=>{
+        const d=new Date(M.weekStart(today)+'T12:00:00');d.setDate(d.getDate()+i);
+        const date=M.day(d),count=rows.filter(m=>m.date===date&&M.completeHealthSession(m)).length;
+        return el('button',{class:'week-day'+(date===today?' today':'')+([0,2,6].includes(i)?' suggested':''),'aria-label':displayDate(date)+' · '+count+' von 2 Messzeiten',onclick:()=>{healthDate=date;healthMode=new Date().getHours()<14?'am':'pm';changeTab('Gesundheit');}},
+          el('small',{},['Mo','Di','Mi','Do','Fr','Sa','So'][i]),el('strong',{},d.getDate()),div('dots',...[0,1].map(n=>div(n<count?'filled':''))));
+    });
+    return div('dashboard',div('week-days',dayCells),div('metrics',
+        item('Gewicht',logged.length===1?M.fmt(logged[0].weight)+' kg':logged.length?logged.length+' Werte':'+ Eintragen',()=>{selectedDay=today;changeTab('Gewicht');},'mint'),
+        item('Blutdruck & Puls',x.days+' / 3 Tage',()=>openHealth(),'rose'),
+        item('Bauchumfang',x.waist?M.fmt(x.waist.cm)+' cm':'+ Eintragen',()=>openHealth('waist'),'lilac')),
+        button('Wochenverlauf  ›',()=>openHealth('weeks'),'link full'));
+}
+function healthScreen(){
+    const date=healthDate,prefs=data.settings[0],week=M.healthProgress(data,date);
+    const allowed=!prefs.retention||date>=M.range('last')[0];
+    const progress=div('health-progress');
+    const refreshProgress=()=>{const v=M.healthProgress(data,date);progress.textContent=v.days+'/3 vollständige Messtage · '+v.slots+'/6 Messzeiten · '+v.readings+'/12 vollständige Einzelmessungen';};
+    refreshProgress();
+    const savePrefs=()=>persist('settings',prefs);
+    const timers=[];
+    const slotCard=(slot,label)=>{
+        let m=(prefs.healthMeasurements??[]).find(x=>x.date===date&&x.slot===slot);
+        if(!m)m=M.healthSession(date,slot);
+        const ensure=()=>{prefs.healthMeasurements??=[];if(!prefs.healthMeasurements.includes(m))prefs.healthMeasurements.push(m);};
+        const average=p('', 'health-average');const removeSlot=button('Messzeit löschen',()=>{if(!confirm('Diese beiden Messungen wirklich löschen?'))return;prefs.healthMeasurements=(prefs.healthMeasurements??[]).filter(s=>s!==m);savePrefs();render();},'danger full');
+        const update=()=>{removeSlot.disabled=!(prefs.healthMeasurements??[]).includes(m);const v=M.healthAverage(m.readings);average.textContent='Durchschnitt: '+M.vitalsText(v)+(v.partial?' · Unvollständige Messung nicht einbezogen':'');refreshProgress();};
+        const countdown=el('strong',{class:'timer-digits','aria-live':'off'});
+        const timerButton=button('60-Sekunden-Timer starten',()=>{
+
+            if(M.healthSeconds(m.timerUntil)>0)return;
+            ensure();m.timerUntil=Date.now()+60000;savePrefs();render();
+        },'full');
+        const cancelTimer=button('Timer zurücksetzen',()=>{ensure();m.timerUntil=null;savePrefs();render();},'subtle full');
+        const tick=()=>{const n=M.healthSeconds(m.timerUntil);
+            countdown.textContent=n?'00:'+String(n).padStart(2,'0'):(m.timerUntil?'Bereit für Messung 2':'01:00');
+            if(n===60)countdown.textContent='01:00';
+            timerButton.disabled=n>0;
+            timerButton.textContent=n>0?'Timer läuft …':'60-Sekunden-Timer starten';
+            return n>0;
+        };
+        timers.push(tick);tick();update();
+        const fields=i=>div('health-reading',el('strong',{},'Messung '+(i+1)),div('triple numeric',
+            ...M.HEALTH_FIELDS.map((k,j)=>input(label+' · Messung '+(i+1)+' · '+['Systolisch (mmHg)','Diastolisch (mmHg)','Puls (bpm)'][j],
+            m.readings[i][k]==null?'':String(m.readings[i][k]),(raw,r)=>{
+                if(!r.valid){ensure();m.readings[i][k]=null;savePrefs();update();return;}
+                ensure();m.readings[i][k]=r.value;savePrefs();update();
+            },{shortLabel:['SYS · mmHg','DIA · mmHg','Puls · bpm'][j],numeric:true,parser:v=>M.parseHealth(v,true),mode:'numeric',placeholder:'–',errorText:'Ungültig · Wert fehlt'}))));
+        return card(h(label+' · '+displayDate(date)),fields(0),div('health-timer',countdown,timerButton,m.timerUntil?cancelTimer:null),fields(1),average,removeSlot);
+    };
+    let waist=week.waist,waistDraft=waist?M.fmt(waist.cm):'',waistDate=date;
+    const weekRows=M.healthWeeklySummaries(data);
+    const weeks=new Map(weekRows.map(w=>[w.week,w]));
+    for(const w of prefs.waistMeasurements??[])if(!weeks.has(M.weekStart(w.date)))weeks.set(M.weekStart(w.date),{week:M.weekStart(w.date),weights:[],vitals:{count:0,partial:0}});
+    const screen=[button('‹ Training',()=>changeTab('Training'),'link'),...title('Messwerte'),
+        div('segments',...[['am','Morgens'],['pm','Abends'],['waist','Bauch'],['weeks','Verlauf']].map(([key,text])=>el('button',{'aria-pressed':String(key===healthMode),onclick:()=>{healthMode=key;render();}},text))),
+        healthMode!=='weeks'?div('measure-date',input('Messdatum',date,v=>{if(v){healthDate=v;render();}},{type:'date'}),button('Heute',()=>{healthDate=M.day();render();},'link')):null,
+        ['am','pm'].includes(healthMode)?[progress,
+        allowed?slotCard(healthMode,healthMode==='am'?'Morgens':'Abends'):p('Dieser Tag liegt vor der Aufbewahrungsgrenze. Einzelmessungen sind nicht mehr bearbeitbar.','warning'),
+        p('Vorschlag für die Woche · Mo, Mi und So. Die Tage sind frei wählbar. Abends laut Coach gegen 20–21 Uhr.')]:null,
+        healthMode==='waist'?
+        card(h('Bauchumfang'),p('Einmal pro Woche, möglichst Montagmorgen vor dem Frühstück. Auf Bauchnabelhöhe entspannt nach normalem Ausatmen messen.'),waist?p('Erfasst am '+displayDate(waist.date)+'. Beim Speichern gilt das gewählte Messdatum.'):null,
+            input('Bauchumfang (cm)',waistDraft,v=>waistDraft=v,{numeric:true,parser:v=>M.parseHealth(v,false),mode:'decimal',placeholder:'–'}),
+            button('Bauchumfang speichern',()=>{
+                const r=M.parseHealth(waistDraft,false);
+                if(!r.valid||r.value==null){toast('Bitte einen gültigen Bauchumfang eingeben.');return;}
+                if(waist&&waist.date!==date&&!confirm('Bauchumfang vom '+displayDate(waist.date)+' durch den Wert vom '+displayDate(date)+' ersetzen?'))return;
+                if(!waistDate||M.weekStart(waistDate)!==M.weekStart(date)){toast('Bitte ein Datum innerhalb der ausgewählten Kalenderwoche wählen.');return;}
+                prefs.waistMeasurements=(prefs.waistMeasurements??[]).filter(w=>M.weekStart(w.date)!==M.weekStart(date));
+                prefs.waistMeasurements.push({date:waistDate,cm:r.value});savePrefs();render();
+            },'primary full'),
+            waist?button('Bauchumfang löschen',()=>{if(!confirm('Bauchumfang dieser Woche löschen?'))return;prefs.waistMeasurements=prefs.waistMeasurements.filter(w=>M.weekStart(w.date)!==M.weekStart(date));savePrefs();render();},'danger full'):null):null,
+        healthMode==='weeks'?card(h('Wochenverlauf'),p('Archivierte Durchschnittswerte und Bauchumfänge bleiben bei der Zwei-Wochen-Historie erhalten. n = Anzahl vollständiger Werte.'),
+            !weeks.size?p('Noch keine Messwerte vorhanden.'):null,
+            ...[...weeks.values()].sort((a,b)=>b.week.localeCompare(a.week)).map(w=>el('details',{},el('summary',{},displayDate(w.week)+' – '+displayDate(M.weekEnd(w.week))),
+                ...M.summaryLines(data,w).map(line=>p(line)),...M.compareWeeks(data,w,weekRows).map(line=>p(line,'hint')),
+                ...(prefs.waistMeasurements??[]).filter(v=>M.weekStart(v.date)===w.week).map(v=>p('Bauchumfang: '+M.fmt(v.cm)+' cm · '+displayDate(v.date))),
+                ...(prefs.healthMeasurements??[]).filter(m=>M.weekStart(m.date)===w.week&&m.readings.some(M.hasHealthReading)).sort((a,b)=>a.date.localeCompare(b.date)||a.slot.localeCompare(b.slot)).map(m=>button(displayDate(m.date)+' · '+(m.slot==='am'?'Morgens':'Abends')+' ›',()=>{healthDate=m.date;healthMode=m.slot;render();window.scrollTo(0,0);},'full subtle'))))):null];
+    if(timers.some(t=>t())){
+        healthTicker=setInterval(()=>{if(!timers.map(t=>t()).some(Boolean)){clearInterval(healthTicker);healthTicker=null;}},250);
+    }
+    return screen;
+}
+
+function daily() {
+if(data.settings[0].retention&&selectedDay<M.range('last')[0])return card(h('Tagesprotokoll'),input('Datum',selectedDay,v=>{if(v){selectedDay=v;render();}},{type:'date'}),p('Einzelgewichte dieses Tages liegen vor der Aufbewahrungsgrenze. Wochendurchschnitte findest du unter Gesundheitsmessungen.','warning'),button('Heute',()=>{selectedDay=M.day();render();},'full'));
+const weights = data.weights.filter(w => w.date === selectedDay); let wDraft = '', scaleDraft = data.weights.slice().sort((a,b)=>b.date.localeCompare(a.date)).find(w=>w.scaleId)?.scaleId ?? (data.scales.length===1?data.scales[0].id:null), nDraft = ''; return card(h('Tagesprotokoll'), input('Datum', selectedDay, v => { if (v) {
     selectedDay = v;
     render();
 } }, { type: 'date' }), ...weights.map(w => card(div('row between', el('strong', {}, M.fmt(w.weight) + ' kg · ' + (w.scaleName || 'Nicht angegeben')), button('Löschen', () => del('weights', w), 'danger')), input('Körpergewicht (kg)', M.fmt(w.weight), (raw, r) => { if (r.valid && r.value > 0) {
@@ -264,7 +363,8 @@ function daily() { const weights = data.weights.filter(w => w.date === selectedD
 } }, { numeric: true, mode: 'decimal', positive: true }), select('Waage', w.scaleId, byName('scales'), v => { w.scaleId = v; w.scaleName = lookup('scales', v)?.name || ''; persist('weights', w); }), note('Gewichtsnotiz', w.note, v => { w.note = v; persist('weights', w); }))), h('Morgengewicht hinzufügen'), input('Körpergewicht (kg)', '', v => wDraft = v, { mode: 'decimal', numeric: true, positive: true }), select('Waage', scaleDraft, byName('scales'), v => scaleDraft = v), note('Gewichtsnotiz', '', v => nDraft = v), button('Gewicht speichern', () => { const r = M.parse(wDraft); if (!r.valid || !(r.value > 0)) {
     toast('Bitte gültiges Körpergewicht eingeben.');
     return;
-} const w = { id: M.id(), date: selectedDay, weight: r.value, scaleId: scaleDraft, scaleName: lookup('scales', scaleDraft)?.name || '', note: nDraft }; persist('weights', w); render(); }, 'full'), button('Tagesnotizen / Zusatzinformationen', () => changeTab('Zusatzinformationen'), 'full')); }
+} if(weights.some(w=>w.scaleId===scaleDraft)&&!confirm('Für diese Waage und diesen Tag gibt es bereits einen Eintrag. Weitere Messung in den Durchschnitt aufnehmen?'))return;
+const w = { id: M.id(), date: selectedDay, weight: r.value, scaleId: scaleDraft, scaleName: lookup('scales', scaleDraft)?.name || '', note: nDraft }; persist('weights', w); render(); }, 'full'), button('Tagesnotizen / Zusatzinformationen', () => changeTab('Zusatzinformationen'), 'full')); }
 function additional() {
     const date = selectedDay;
     const dailyNote = data.notes.find(n => n.date === date);
@@ -274,7 +374,7 @@ function additional() {
     const dates = M.noteDates(data);
     return [
         button('‹ Training', () => changeTab('Training')),
-        ...title('Zusatzinformationen', 'Alle Tagesnotizen an einem Ort – auch an trainingsfreien Tagen.'),
+        ...title('Zusatzinformationen', 'Optional für den Coach · Schlaf, Erholung, Beschwerden oder Besonderheiten.'),
         card(input('Datum', date, v => { if (v) jump(v); }, { type: 'date' }),
             button('Heute', () => jump(M.day()), 'full'),
             note('Tagesnotiz', dailyNote?.text, v => {
@@ -715,7 +815,7 @@ function sessionView(s) {
             s.state==='active'&&!M.hasSessionInput(s)?button('Training auslassen',()=>skipDialog(s),'full subtle'):null,
             button('Training löschen',()=>deleteTraining(s),'danger full subtle'))];
 }
-function history() { const sessions = data.sessions.filter(s => (!filters.unit || s.templateId === filters.unit) && ((!filters.exercise && !filters.device && !filters.location) || s.items.some(x => (!filters.exercise || x.exerciseId === filters.exercise) && (!filters.device || x.deviceId === filters.device) && (!filters.location || x.locationId === filters.location)) || (!filters.exercise && !filters.device && s.locationId === filters.location))).sort((a, b) => b.date.localeCompare(a.date) || b.created.localeCompare(a.created)); const f = (label, k, options) => select(label, filters[k], options, v => { filters[k] = v; render(); }, true, 'Alle'); return [...title('Verlauf', data.settings[0].retention?'Aktuelle und vorige Kalenderwoche · aktive Entwürfe bleiben erhalten.':'Historische Sätze und Korrekturen.'), card(f('Trainingseinheit', 'unit', byName('templates')), f('Übung', 'exercise', byName('exercises')), f('Standort', 'location', byName('locations')), f('Gerät', 'device', data.devices.map(d => [d.id, d.name + ' · ' + locName(d.locationId)]))), ...sessions.map(s => card(div('row between', h(s.name), el('span', { class: 'tag' }, M.sessionLabel(s))), p(`${displayDate(s.date)} · ${s.locationName || 'Standort nicht angegeben'}`), ...(s.state==='skipped'?[]:s.items).filter(x => (!filters.exercise || x.exerciseId === filters.exercise) && (!filters.device || x.deviceId === filters.device) && (!filters.location || x.locationId === filters.location)).map(x => div('line', el('strong', {}, x.name + (x.skipped ? ' (übersprungen)' : '')), p(`${x.deviceName || 'Gerät nicht angegeben'} · ${x.locationName || 'Standort nicht angegeben'} · ${M.TYPES[x.basis]}`), ...x.sets.map((v, i) => p(`Satz ${i + 1}: ${v.weight == null && v.basis === 'none' ? 'Nicht zutreffend' : M.fmt(v.weight) + (v.weight != null ? ' kg' : '')} | ${M.fmt(v.reps)} Wdh. | ${M.fmt(v.rir)} RIR · ${M.status(v, v.basis)} · ${M.TYPES[v.basis]}`)), x.note ? p('Notiz: ' + x.note) : null)), s.skipNote?p('Bemerkung: '+s.skipNote):null,s.note ? p('Trainingsnotiz: ' + s.note) : null, button('Training bearbeiten', () => openSession(s), 'full'))), !sessions.length ? p('Keine passenden Trainingseinheiten.') : null, card(h('Morgengewichte und Tagesnotizen'), ...([...new Set([...data.weights, ...data.notes].map(x => x.date))].sort().reverse().map(d => div('line', el('strong', {}, displayDate(d)), ...data.weights.filter(w => w.date === d).map(w => p(`${M.fmt(w.weight)} kg · ${w.scaleName || 'Nicht angegeben'}${w.note ? ' · ' + w.note : ''}`)), p(data.notes.find(n => n.date === d)?.text || ''), row(button('Tag bearbeiten', () => { selectedDay = d; changeTab('Training'); }), button('Notizen öffnen', () => { selectedDay = d; changeTab('Zusatzinformationen'); }))))))]; }
+function history() { const sessions = data.sessions.filter(s => (!filters.unit || s.templateId === filters.unit) && ((!filters.exercise && !filters.device && !filters.location) || s.items.some(x => (!filters.exercise || x.exerciseId === filters.exercise) && (!filters.device || x.deviceId === filters.device) && (!filters.location || x.locationId === filters.location)) || (!filters.exercise && !filters.device && s.locationId === filters.location))).sort((a, b) => b.date.localeCompare(a.date) || b.created.localeCompare(a.created)); const f = (label, k, options) => select(label, filters[k], options, v => { filters[k] = v; render(); }, true, 'Alle'); return [...title('Verlauf', data.settings[0].retention?'Aktuelle und vorige Kalenderwoche · aktive Entwürfe bleiben erhalten.':'Historische Sätze und Korrekturen.'), card(h('Gesundheits- und Gewichtsverlauf'),button('Wochenverlauf öffnen',()=>openHealth('weeks'),'full')), card(f('Trainingseinheit', 'unit', byName('templates')), f('Übung', 'exercise', byName('exercises')), f('Standort', 'location', byName('locations')), f('Gerät', 'device', data.devices.map(d => [d.id, d.name + ' · ' + locName(d.locationId)]))), ...sessions.map(s => card(div('row between', h(s.name), el('span', { class: 'tag' }, M.sessionLabel(s))), p(`${displayDate(s.date)} · ${s.locationName || 'Standort nicht angegeben'}`), ...(s.state==='skipped'?[]:s.items).filter(x => (!filters.exercise || x.exerciseId === filters.exercise) && (!filters.device || x.deviceId === filters.device) && (!filters.location || x.locationId === filters.location)).map(x => div('line', el('strong', {}, x.name + (x.skipped ? ' (übersprungen)' : '')), p(`${x.deviceName || 'Gerät nicht angegeben'} · ${x.locationName || 'Standort nicht angegeben'} · ${M.TYPES[x.basis]}`), ...x.sets.map((v, i) => p(`Satz ${i + 1}: ${v.weight == null && v.basis === 'none' ? 'Nicht zutreffend' : M.fmt(v.weight) + (v.weight != null ? ' kg' : '')} | ${M.fmt(v.reps)} Wdh. | ${M.fmt(v.rir)} RIR · ${M.status(v, v.basis)} · ${M.TYPES[v.basis]}`)), x.note ? p('Notiz: ' + x.note) : null)), s.skipNote?p('Bemerkung: '+s.skipNote):null,s.note ? p('Trainingsnotiz: ' + s.note) : null, button('Training bearbeiten', () => openSession(s), 'full'))), !sessions.length ? p('Keine passenden Trainingseinheiten.') : null, card(h('Morgengewichte und Tagesnotizen'), ...([...new Set([...data.weights, ...data.notes].map(x => x.date))].sort().reverse().map(d => div('line', el('strong', {}, displayDate(d)), ...data.weights.filter(w => w.date === d).map(w => p(`${M.fmt(w.weight)} kg · ${w.scaleName || 'Nicht angegeben'}${w.note ? ' · ' + w.note : ''}`)), p(data.notes.find(n => n.date === d)?.text || ''), row(button('Tag bearbeiten', () => { selectedDay = d; changeTab('Gewicht'); }), button('Notizen öffnen', () => { selectedDay = d; changeTab('Zusatzinformationen'); }))))))]; }
 function reports() {
     const result=M.report(data,...period),allGroups=M.reportIssueGroups(data,...period),groups=allGroups.filter(g=>!reviewedSessions.has(g.sessionId));
     const preview=el('textarea',{class:'report',readonly:'','aria-label':'Berichtsvorschau'},result);
@@ -727,6 +827,8 @@ function reports() {
             ...groups.map(g=>el('details',{class:'review-group'},el('summary',{},div('review-heading',el('strong',{},g.unit),el('small',{},M.dateDE(g.date)+' · '+(g.exerciseCount?g.exerciseCount+' '+(g.exerciseCount===1?'Übung':'Übungen')+' mit offenen Angaben': 'Trainingsdetails prüfen'))),el('span',{class:'chevron','aria-hidden':'true'},'⌄')),
                 ...g.issues.map(v=>button(div('issue-label',el('strong',{},v.message)),()=>openSession(lookup('sessions',v.sessionId),v),'issue full')),button('Hinweis zu '+g.unit+' überspringen',()=>{reviewedSessions.add(g.sessionId);render();},'full subtle'))),
             button('Trotzdem Bericht kopieren',copy,'full subtle'),button('Prüfung schließen',()=>{reviewedSessions.clear();reportReview=false;render();},'link full')):null,
+        card(h('Coach-Check'),period[0]&&period[1]&&period[0]===M.weekStart(period[0])&&period[1]===M.weekEnd(period[0])&&period[0]>=M.range('last')[0]?(()=>{const x=M.healthProgress(data,period[0]);return div('stack',p(x.days+' / 3 Messtage · '+x.readings+' / 12 Einzelmessungen · Bauchumfang '+(x.waist?M.fmt(x.waist.cm)+' cm':'offen'),'hint'),period[1]===M.day()&&x.days<3&&!M.completeHealthSession(data.settings[0].healthMeasurements?.find(m=>m.date===period[1]&&m.slot==='pm'))?p('Sonntagabend ist noch offen. Wenn du heute noch misst, kopiere den Bericht danach erneut.','warning'):null,x.days<3||!x.waist?button('Messwerte ergänzen',()=>{healthDate=period[0]===M.weekStart(M.day())?M.day():period[0];healthMode=x.days<3?(new Date().getHours()<14?'am':'pm'):'waist';changeTab('Gesundheit');},'full'):null);})():null,p('Sonntags den Bericht mit Yazio- und Watch-Screenshots senden. Alle vier Wochen Fotos von vorne, hinten und der Seite ergänzen.'),
+            button('Notiz ergänzen',()=>{selectedDay=period[1]&&period[1]<M.day()?period[1]:M.day();changeTab('Zusatzinformationen');},'full subtle')),
         card(h('Vollständige Vorschau'),failed.size?p('Achtung: Es gibt nicht erfolgreich gespeicherte Änderungen.','error'):null,
             button('Wochenbericht kopieren',check,'primary full',!period[0]||!period[1]||period[0]>period[1]),preview,
             button('Text markieren',()=>{preview.focus();preview.select();},'full'))];
@@ -739,25 +841,25 @@ async function runRetention({enable=false,disable=false,refresh=true}={}){
         if(refresh)render();return;
     }
     const plan=M.retentionPlan(data);
-    if(!enable&&!plan.deletes.length)return;
+    if(!enable&&!plan.deletes.length&&!plan.healthPruned)return;
     // No edits can enter the model between the validated snapshot and commit.
     const nav=$('#nav');main.inert=true;nav.inert=true;
     try{await DB.retain(db,plan);data=plan.next;}
     finally{main.inert=false;nav.inert=false;}
     if(sessionId&&!lookup('sessions',sessionId))sessionId=null;
     if(refresh)render();
-    if(enable||plan.deletes.length)toast('Aufbewahrung aktualisiert · Vergleichswerte bleiben erhalten.');
+    if(enable||plan.deletes.length||plan.healthPruned)toast('Aufbewahrung aktualisiert · Vergleichswerte und Wochendurchschnitte bleiben erhalten.');
 }
 function retentionCard(prefs){
     let plan;try{plan=M.retentionPlan(data);}catch(e){return card(h('Aufbewahrung'),p('Bereinigung nicht verfügbar: '+e.message,'error'));}
     const counts=k=>plan.deletes.filter(([key])=>key===k).length;
     return card(h('Aufbewahrung'),
         p(prefs.retention?'Aktiv · aktuelle und vorige Kalenderwoche':'Optional · nur zwei Kalenderwochen behalten'),
-        p('Ältere abgeschlossene und ausgelassene Trainings, Morgengewichte, Tagesnotizen und nicht mehr benötigte Wochenpläne werden beim Öffnen der App entfernt. Aktive Trainings, Stammdaten und der aktuelle Plan bleiben erhalten. Die letzten vergleichbaren Satzwerte bleiben separat gespeichert.'),
+        p('Ältere abgeschlossene und ausgelassene Trainings, Morgengewichte, einzelne Blutdruck-/Pulsmessungen, Tagesnotizen und nicht mehr benötigte Wochenpläne werden beim Öffnen der App entfernt. Aktive Trainings, Stammdaten und der aktuelle Plan bleiben erhalten. Die letzten vergleichbaren Satzwerte, Wochendurchschnitte von Gewicht (je Waage), Blutdruck und Puls sowie die Bauchumfänge bleiben separat gespeichert.'),
         p((prefs.retention?'Vollständige Daten ab ':'Bei Aktivierung Daten behalten ab ')+displayDate(plan.cutoff)+' · '+(prefs.references?.length??0)+' kompakte Vergleichswerte gespeichert.'),
         prefs.retention?button('Automatische Bereinigung ausschalten',()=>action(()=>runRetention({disable:true})),'full'):
             button('Zwei-Wochen-Historie aktivieren',()=>{
-                const content=div('sheet-content',p('Jetzt würden '+counts('sessions')+' Trainings, '+counts('weights')+' Gewichtseinträge, '+counts('notes')+' Tagesnotizen und '+counts('plans')+' alte Planarchive entfernt.'),p('Bitte vorher ein vollständiges Backup exportieren. Gelöschte Details sind nur mit einem älteren Backup wiederherstellbar.'));
+                const content=div('sheet-content',p('Jetzt würden '+counts('sessions')+' Trainings, '+counts('weights')+' Gewichtseinträge, '+plan.healthPruned+' Blutdruck-/Puls-Messzeiten, '+counts('notes')+' Tagesnotizen und '+counts('plans')+' alte Planarchive entfernt.'),p('Bitte vorher ein vollständiges Backup exportieren. Gelöschte Details sind nur mit einem älteren Backup wiederherstellbar.'));
                 modal('Aufbewahrung aktivieren?',content,close=>content.append(button('Aktivieren und bereinigen',()=>action(async()=>{await runRetention({enable:true,refresh:false});close(false);render();}),'primary full'),button('Abbrechen',()=>close(),'full subtle')));
             },'full'));
 }
@@ -767,13 +869,13 @@ function settings() { const master = (k, label, fields) => { const entry = (r, i
 } if (k === 'devices' && !r.locationId) {
     toast('Bitte Standort auswählen.');
     return;
-} persist(k, r); render(); toast('Eintrag übernommen.'); }, 'full')); }; const fresh = { id: M.id(), name: '', ...(k === 'locations' ? { chain: '' } : k === 'devices' ? { locationId: null, basis: 'machine', manufacturer: '', model: '', note: '', exerciseIds: [] } : {}) }; return card(h(label), ...data[k].map(r => { const edit = M.clone(r); return el('details', {}, el('summary', {}, r.name+(r.archived?' · Archiv':'')), entry(edit)); }), entry(fresh, true)); }; const named = r => input('Name', r.name, v => r.name = v); const prefs = data.settings[0]; return [...title('Einstellungen', 'Version 1.7 · Stammdaten und Datensicherung'), card(h('Datenspeicherung'), p(offline ? 'Offline-Paket eingerichtet.' : 'Offline-Paket noch nicht bestätigt.'), p('Alle Trainingsdaten bleiben lokal. Das Löschen von Website-Daten, eine Neuinstallation, ein Gerätewechsel oder eine andere Web-App-Adresse können zum Verlust führen. Safari und die Home-Bildschirm-App können getrennte Datenbestände haben.'), !navigator.locks ? p('Dieser Browser unterstützt keine Schreibsperre zwischen Tabs. Nur eine Instanz gleichzeitig verwenden.') : null, p('Regelmäßig JSON-Backups sichern. Diese enthalten persönliche Daten und sind nicht verschlüsselt.'), button('Dauerhafte Speicherung anfragen', async () => { try {
+} persist(k, r); render(); toast('Eintrag übernommen.'); }, 'full')); }; const fresh = { id: M.id(), name: '', ...(k === 'locations' ? { chain: '' } : k === 'devices' ? { locationId: null, basis: 'machine', manufacturer: '', model: '', note: '', exerciseIds: [] } : {}) }; return card(h(label), ...data[k].map(r => { const edit = M.clone(r); return el('details', {}, el('summary', {}, r.name+(r.archived?' · Archiv':'')), entry(edit)); }), entry(fresh, true)); }; const named = r => input('Name', r.name, v => r.name = v); const prefs = data.settings[0]; return [...title('Einstellungen', 'Version 1.8 · Stammdaten und Datensicherung'), card(h('Datenspeicherung'), p(offline ? 'Offline-Paket eingerichtet.' : 'Offline-Paket noch nicht bestätigt.'), p('Alle Trainingsdaten bleiben lokal. Das Löschen von Website-Daten, eine Neuinstallation, ein Gerätewechsel oder eine andere Web-App-Adresse können zum Verlust führen. Safari und die Home-Bildschirm-App können getrennte Datenbestände haben.'), !navigator.locks ? p('Dieser Browser unterstützt keine Schreibsperre zwischen Tabs. Nur eine Instanz gleichzeitig verwenden.') : null, p('Regelmäßig JSON-Backups sichern. Diese enthalten persönliche Daten und sind nicht verschlüsselt.'), button('Dauerhafte Speicherung anfragen', async () => { try {
         const ok = await navigator.storage?.persist?.();
         toast(ok ? 'Browser meldet dauerhaften Speichermodus. Backup weiterhin empfohlen.' : 'Speicherschutz nicht gewährt oder nicht unterstützt.');
     }
     catch {
         toast('Speicherschutz nicht verfügbar.');
-    } }, 'full'), p('Letzter erzeugter Export: ' + (prefs.lastBackup ? new Date(prefs.lastBackup).toLocaleString('de-DE') : 'Noch keiner'))), retentionCard(prefs), card(h('Backup'), p('Export erstellt eine vollständige JSON-Datei. Prüfe, dass sie in der Dateien-App gespeichert wurde.'), button('Vollständiges Backup exportieren', () => action(async () => { const t = M.now(); const d = await DB.readAll(db); d.settings[0].lastBackup = t; prepared = new File([JSON.stringify(M.backup(d), null, 2)], `TrainingLog_Backup_${M.day()}.json`, { type: 'application/json' }); prefs.lastBackup = t; await persist('settings', prefs); render(); toast('Backup vorbereitet. Jetzt teilen oder herunterladen.'); }), 'primary full'), prepared ? row(button('Backup teilen / Dateien', async () => { try {
+    } }, 'full'), p('Letzter erzeugter Export: ' + (prefs.lastBackup ? new Date(prefs.lastBackup).toLocaleString('de-DE') : 'Noch keiner'))), retentionCard(prefs), card(h('Backup'), p('Export erstellt eine vollständige JSON-Datei. Prüfe, dass sie in der Dateien-App gespeichert wurde.'), button('Vollständiges Backup exportieren', () => action(async () => { const t = M.now(); const d = await DB.readAll(db); d.settings[0].lastBackup = t; const exported = new File([JSON.stringify(M.backup(d), null, 2)], `TrainingLog_Backup_${M.day()}.json`, { type: 'application/json' }); prefs.lastBackup = t; await persist('settings', prefs); prepared=exported; render(); toast('Backup vorbereitet. Jetzt teilen oder herunterladen.'); }), 'primary full'), prepared ? row(button('Backup teilen / Dateien', async () => { try {
         if (navigator.canShare?.({ files: [prepared] })) {
             await navigator.share({ files: [prepared], title: 'TrainingLog Backup' });
         }
@@ -788,7 +890,7 @@ function settings() { const master = (k, label, fields) => { const entry = (r, i
             if (f.size > 100 * 1024 * 1024)
                 throw Error('Datei zu groß (maximal 100 MB).');
             const b = JSON.parse(await f.text()), d = M.validateBackup(b);
-            const preview = `Backup vom ${b.exportedAt}\n${d.sessions.length} Trainings, ${d.exercises.length} Übungen, ${d.devices.length} Geräte, ${d.locations.length} Standorte, ${d.weights.length} Gewichte, ${d.notes.length} Tagesnotizen.\n\nAlle aktuellen Daten überschreiben? Vorher Backup sichern.`;
+            const preview = `Backup vom ${b.exportedAt}\n${d.sessions.length} Trainings, ${d.exercises.length} Übungen, ${d.devices.length} Geräte, ${d.locations.length} Standorte, ${d.weights.length} Gewichte, ${d.notes.length} Tagesnotizen, ${d.settings[0].healthMeasurements?.length??0} Gesundheits-Messzeiten, ${d.settings[0].waistMeasurements?.length??0} Bauchumfänge und ${d.settings[0].healthWeekArchive?.length??0} archivierte Wochen.\n\nAlle aktuellen Daten überschreiben? Vorher Backup sichern.`;
             if (!confirm(preview))
                 return;
             await action(async () => { await DB.restore(db, b); data = await DB.readAll(db); prepared = null; render(); toast('Backup vollständig wiederhergestellt.'); });
@@ -801,7 +903,7 @@ function settings() { const master = (k, label, fields) => { const entry = (r, i
         } } }))), master('locations', 'Fitnessstudio-Standorte', r => [named(r), input('Fitnessstudiokette (optional)', r.chain, v => r.chain = v)]), master('devices', 'Geräte', (r, isNew) => [named(r), isNew ? select('Standort', r.locationId, byName('locations'), v => r.locationId = v) : p('Standort: ' + locName(r.locationId) + ' (fest; für anderes Gerät neuen Eintrag anlegen)'), input('Hersteller', r.manufacturer, v => r.manufacturer = v), input('Modell', r.model, v => r.model = v), select('Standard-Gewichtsbezugsart', r.basis, optsBasis(), v => r.basis = v, false), r.archived?p('Historisches Gerät: '+(r.archiveReason||'Für neue Trainings ausgeblendet.'),'warning'):null,r.catalogNote?p(r.catalogNote):null,r.targetGroup?p('Coach-Gruppe: '+r.targetGroup+' · nur für Vorgaben, nicht für Historie.'):null,note('Gerätenotizen', r.note, v => r.note = v), p('Zugeordnete Übungen'), ...data.exercises.map(x => el('label', {}, div('row', el('input', { type: 'checkbox', checked: r.exerciseIds.includes(x.id), onchange: e => { if (e.target.checked)
                 r.exerciseIds.push(x.id);
             else
-                r.exerciseIds = r.exerciseIds.filter(v => v !== x.id); } }), x.name)))]), master('scales', 'Waagen', r => [named(r)]), card(h('Installation auf dem iPhone'), p('In Safari die HTTPS-Adresse öffnen, Teilen → Zum Home-Bildschirm → Als Web-App öffnen (falls angezeigt). Anschließend die App über das neue Symbol starten und warten, bis das Offline-Paket eingerichtet ist.'), p('Bei Wechsel von Safari zur Home-Bildschirm-App: Backup in Safari exportieren, in der installierten App importieren. Danach ausschließlich diese App verwenden.')), p('TrainingLog · Version 1.7 · Ohne Konto, Tracking oder Cloud.')]; }
+                r.exerciseIds = r.exerciseIds.filter(v => v !== x.id); } }), x.name)))]), master('scales', 'Waagen', r => [named(r)]), card(h('Installation auf dem iPhone'), p('In Safari die HTTPS-Adresse öffnen, Teilen → Zum Home-Bildschirm → Als Web-App öffnen (falls angezeigt). Anschließend die App über das neue Symbol starten und warten, bis das Offline-Paket eingerichtet ist.'), p('Bei Wechsel von Safari zur Home-Bildschirm-App: Backup in Safari exportieren, in der installierten App importieren. Danach ausschließlich diese App verwenden.')), p('TrainingLog · Version 1.8 · Ohne Konto, Tracking oder Cloud.')]; }
 async function acquireWriter() { if (!navigator.locks)
     return true; return new Promise((resolve, reject) => { navigator.locks.request('traininglog-writer', { ifAvailable: true }, lock => { resolve(!!lock); return lock ? new Promise(() => { }) : undefined; }).catch(reject); }); }
 async function init() { try {

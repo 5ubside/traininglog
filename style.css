@@ -75,3 +75,73 @@ body.keyboard-open nav{visibility:hidden;pointer-events:none}
 .drag-hint{font-size:12px;color:var(--muted);margin:8px 2px}
 .sheet-content .reason-error{min-height:18px;margin:0}
 .sheet-content .reason-error:empty{display:block}
+/* V1.8 health measurements */
+.health-progress{font-size:14px;color:var(--muted);line-height:1.55}
+.health-reading{margin:12px 0}
+.health-reading label{font-size:12px;line-height:1.3}
+.health-reading input{font-size:22px;min-height:54px}
+.health-timer{border:1px solid var(--line);border-radius:14px;padding:12px;margin:12px 0;text-align:center;display:grid;gap:8px}
+.health-timer p{margin:0}
+.timer-digits{font-size:34px;font-variant-numeric:tabular-nums;letter-spacing:1px}
+.health-average{font-weight:650;font-variant-numeric:tabular-nums}
+/* 1.8 — dark, compact surfaces with glass reserved for navigation. */
+:root{--panel:#17191e;--muted:#b0b6c1;--bg:#06070a;--line:#32353d;--blue:#92c7ff;--accent:#77e9c2;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+body{background:radial-gradient(ellipse 96% 390px at 14% 0%,#12323280,transparent 90%),var(--bg);background-repeat:no-repeat}
+header{padding-top:calc(16px + env(safe-area-inset-top));padding-bottom:14px}
+.brand{font-size:12px;letter-spacing:1.9px}
+#save{font-size:12px}
+h1{font-size:clamp(30px,8.5vw,39px);line-height:1.12;letter-spacing:-1.4px;margin:4px 0 12px}
+.date-line{font-size:14px;color:var(--muted);font-weight:550}
+.card,.exercise-card{border:1px solid #ffffff0f;border-radius:21px;background:linear-gradient(145deg,#1d2026,#16171c)}
+input,select,textarea,button{background:#282b32;border-color:#ffffff12;border-radius:14px}
+input,textarea,select{scroll-margin:100px 0 160px}
+button:active:not(:disabled){filter:brightness(1.24)}
+button.primary{background:#87d9ff;color:#041c2b;border:0}
+.dashboard{overflow:hidden;padding:13px 12px 0;border-radius:24px;border:1px solid #ffffff18;background:radial-gradient(ellipse at 92% -10%,#34427870,transparent 80%),linear-gradient(145deg,#183230,#151b22 65%);box-shadow:inset 0 1px #ffffff0a,0 12px 35px #0002}
+.week-days,.metrics{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px}
+.week-day{display:grid;gap:4px;justify-items:center;border:0;background:transparent;padding:5px 0 9px;border-radius:18px}
+.week-day small{font-size:12px;font-weight:500;color:#bec6d0}
+.week-day strong{font-size:17px}
+.week-day.today{background:#f1f8fb;color:#12171f}
+.today small{color:#384750}
+.dots{display:flex;gap:3px}
+.dots div{height:5px;width:5px;border-radius:50%;background:transparent}
+.suggested .dots div{background:#84979e}
+.dots div.filled{background:#57cc9f}
+.metrics{grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid #fff2;margin-top:12px;padding-top:10px;gap:6px}
+.metric{display:grid;align-content:center;justify-items:start;text-align:left;background:transparent;padding:3px 0;gap:5px;border:none;overflow-wrap:anywhere}
+.metric small{font-size:clamp(11px,3vw,13px);font-weight:550;color:#e3e8f0}
+.metric strong{font-size:clamp(13px,3.8vw,18px);letter-spacing:-.3px}
+.mint{color:#8cf0cd}.rose{color:#ffabb9}.lilac{color:#cfbcff}
+.dashboard .link{min-height:44px;font-size:14px}
+.section-title{margin:21px 0 8px}.section-title h2{margin:0;font-size:22px}
+.location-row label{display:flex;align-items:center;justify-content:space-between;margin:0 0 10px;gap:10px}
+.location-row select{width:auto;flex:1;background:#191c21}
+button.unit{position:relative;padding:13px;min-height:94px;border:1px solid #ffffff10;border-radius:19px;background:linear-gradient(125deg,#22262e,#15171b);overflow:hidden}
+button.unit::after{content:'';position:absolute;top:15px;right:13px;width:8px;height:8px;border-radius:50%;background:var(--dot);box-shadow:0 0 15px var(--dot)}
+button.unit:nth-child(3n+1){--dot:#88cfff}button.unit:nth-child(3n+2){--dot:#beabff}button.unit:nth-child(3n){--dot:#94e9c2}
+button.unit-done::after,button.unit-skipped::after{display:none}
+button.unit-done{background:#10291f}
+.units{margin-bottom:10px}
+.unit small{font-size:12px}
+nav{bottom:calc(9px + env(safe-area-inset-bottom));width:calc(100% - 18px);max-width:644px;border:1px solid #ffffff26;border-radius:32px;padding:5px;background:#20232ae8;box-shadow:inset 0 1px #ffffff12,0 4px 22px #0008;-webkit-backdrop-filter:blur(24px) saturate(155%);backdrop-filter:blur(24px) saturate(155%)}
+nav button{min-height:52px;font-weight:550;letter-spacing:-.25px;font-size:clamp(9px,2.52vw,11px);border:0;border-radius:26px;background:transparent}
+nav button[aria-current=page]{background:#ffffff17;color:#97dbff}
+nav button .nav-icon{height:23px;width:23px;margin:0 auto 4px;background:currentColor;-webkit-mask:var(--icon) center / contain no-repeat;mask:var(--icon) center / contain no-repeat}
+nav button:nth-child(1){--icon:url(tab0.svg)}nav button:nth-child(2){--icon:url(tab1.svg)}nav button:nth-child(3){--icon:url(tab2.svg)}nav button:nth-child(4){--icon:url(tab3.svg)}nav button:nth-child(5){--icon:url(tab4.svg)}
+.segments{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:#202329;border-radius:16px;padding:3px;gap:2px;margin:16px 0}
+.segments button{background:transparent;font-size:clamp(12px,3.4vw,15px);border:none;min-height:44px;padding:4px 1px;color:var(--muted)}
+.segments button[aria-pressed=true]{background:#414650;color:white;box-shadow:0 2px 6px #0003}
+.measure-date{display:flex;align-items:end;gap:16px;margin:8px 0}
+.measure-date label{flex:1;margin:0}
+.health-progress{font-size:13px;margin:12px 0}
+.health-timer{display:flex;align-items:center;flex-wrap:wrap;border:0;background:#0b1016;padding:10px;gap:8px}
+.health-timer button{flex:1 1 140px;font-size:14px;color:var(--blue)}
+.timer-digits{font-size:22px;letter-spacing:0;padding:4px}
+.health-reading label{font-size:12px}
+.health-average{color:var(--accent);font-size:15px}
+.health-reading .triple{margin-top:7px}
+details>summary{overflow-wrap:anywhere}
+#toast{bottom:calc(85px + env(safe-area-inset-bottom))}
+@media(max-width:365px){main{padding-inline:10px}.dashboard{padding-inline:9px}.metric small{font-size:10px}nav button{font-size:9px;letter-spacing:-.4px}.card{padding:12px}}
+@media(prefers-reduced-transparency:reduce),(prefers-contrast:more){nav{background:#181b22;backdrop-filter:none;-webkit-backdrop-filter:none} :root{--muted:#d0d5df}}

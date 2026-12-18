@@ -387,6 +387,79 @@ export function reference(sessions,current,ex,index,compact=[]){
     }
     return cached;
 }
+// V1.8: health data remains local. Optional settings fields keep schema 5 compatible.
+export const HEALTH_FIELDS=['sys','dia','pulse'];
+export const healthReading=()=>({sys:null,dia:null,pulse:null});
+export const healthSession=(date,slot)=>({date,slot,readings:[healthReading(),healthReading()],timerUntil:null});
+export const completeReading=r=>HEALTH_FIELDS.every(k=>Number.isSafeInteger(r?.[k])&&r[k]>0);
+export const hasHealthReading=r=>HEALTH_FIELDS.some(k=>r?.[k]!=null);
+export const completeHealthSession=s=>!!s&&s.readings.every(completeReading);
+export const weekStart=date=>range('current',new Date(date+'T12:00:00'))[0];
+export const weekEnd=date=>range('current',new Date(date+'T12:00:00'))[1];
+export const healthSeconds=(until,at=Date.now())=>Math.max(0,Math.ceil(((until??0)-at)/1000));
+export function parseHealth(raw,integer=true){
+    const r=parse(raw,integer);
+    return {value:r.valid&&r.value!=null&&r.value>0?r.value:null,valid:r.valid&&(r.value==null||r.value>0)};
+}
+const newVitals=()=>({count:0,sys:0,dia:0,pulse:0,partial:0});
+function addVitals(v,readings){
+    for(const r of readings){
+        if(completeReading(r)){v.count++;for(const k of HEALTH_FIELDS)v[k]+=r[k];}
+        else if(hasHealthReading(r))v.partial++;
+    }
+}
+export function healthAverage(readings){const v=newVitals();addVitals(v,readings);return v;}
+export const meanText=(sum,n,digits=1)=>n?new Intl.NumberFormat('de-DE',{minimumFractionDigits:digits,maximumFractionDigits:digits}).format(sum/n):'Nicht eingetragen';
+export function vitalsText(v){
+    return v.count?meanText(v.sys,v.count)+' / '+meanText(v.dia,v.count)+' mmHg | Puls '+meanText(v.pulse,v.count)+' bpm (n='+v.count+')':'Noch kein vollständiger Messwert';
+}
+export const readingText=r=>fmt(r.sys)+' / '+fmt(r.dia)+' mmHg | Puls '+fmt(r.pulse)+' bpm';
+export function healthProgress(data,date=day()){
+    const from=weekStart(date),to=weekEnd(date),p=data.settings[0];
+    const rows=(p.healthMeasurements??[]).filter(s=>s.date>=from&&s.date<=to);
+    const completeDays=new Set(rows.filter(s=>completeHealthSession(s)&&rows.some(t=>t.date===s.date&&t.slot!==s.slot&&completeHealthSession(t))).map(s=>s.date));
+    return {days:completeDays.size,slots:rows.filter(completeHealthSession).length,readings:rows.flatMap(s=>s.readings).filter(completeReading).length,waist:(p.waistMeasurements??[]).find(w=>weekStart(w.date)===from)??null};
+}
+const newWeek=week=>({week,weights:[],vitals:newVitals()});
+function weekMap(archive=[]){return new Map(archive.map(w=>[w.week,clone(w)]));}
+function weekRow(map,date){const week=weekStart(date);if(!map.has(week))map.set(week,newWeek(week));return map.get(week);}
+function addWeight(row,w){
+    let g=row.weights.find(g=>g.scaleId===w.scaleId);
+    if(!g){g={scaleId:w.scaleId,scaleName:w.scaleName||'',sum:0,count:0};row.weights.push(g);}
+    g.sum+=w.weight;g.count++;
+}
+function populated(rows){return rows.filter(w=>w.weights.length||w.vitals.count||w.vitals.partial);}
+export function healthWeeklySummaries(data,from='0001-01-01',to='9999-12-31'){
+    const prefs=data.settings[0],archive=prefs.healthWeekArchive??[];
+    // Only include archived week totals when the entire week is in the report interval.
+    const map=weekMap(archive.filter(w=>w.week>=from&&weekEnd(w.week)<=to));
+    for(const w of data.weights.filter(w=>w.date>=from&&w.date<=to))addWeight(weekRow(map,w.date),w);
+    for(const s of (prefs.healthMeasurements??[]).filter(s=>s.date>=from&&s.date<=to))addVitals(weekRow(map,s.date).vitals,s.readings);
+    return populated([...map.values()]).sort((a,b)=>a.week.localeCompare(b.week));
+}
+export function healthArchiveOverlap(data,from,to){
+    return (data.settings[0].healthWeekArchive??[]).some(w=>w.week<=to&&weekEnd(w.week)>=from&&(w.week<from||weekEnd(w.week)>to));
+}
+function archiveOldMeasurements(next,cutoff){
+    const p=next.settings[0],old=(p.healthMeasurements??[]).filter(s=>s.date<cutoff),weights=next.weights.filter(w=>w.date<cutoff);
+    if(!old.length&&!weights.length)return 0;
+    const map=weekMap(p.healthWeekArchive??[]);
+    for(const w of weights)addWeight(weekRow(map,w.date),w);
+    for(const s of old)addVitals(weekRow(map,s.date).vitals,s.readings);
+    p.healthWeekArchive=populated([...map.values()]).sort((a,b)=>a.week.localeCompare(b.week));
+    if(old.length)p.healthMeasurements=p.healthMeasurements.filter(s=>s.date>=cutoff);
+    return old.length;
+}
+export function summaryLines(data,row){
+    const lines=[];
+    for(const g of row.weights){
+        const scale=data.scales.find(s=>s.id===g.scaleId)?.name||g.scaleName||'Nicht angegeben';
+        lines.push('Ø Körpergewicht · '+scale+': '+meanText(g.sum,g.count,2)+' kg (n='+g.count+')');
+    }
+    if(row.vitals.count||row.vitals.partial)lines.push('Ø Blutdruck und Puls: '+vitalsText(row.vitals)+(row.vitals.partial?' | '+row.vitals.partial+' unvollständige Messung(en) nicht einbezogen':''));
+    return lines;
+}
+
 export function retentionPlan(data,date=new Date()){
     const cutoff=range('last',date)[0],next=clone(data),prefs=next.settings[0];
     const removed=next.sessions.filter(s=>s.state!=='active'&&s.date<cutoff);
@@ -398,6 +471,7 @@ export function retentionPlan(data,date=new Date()){
     next.sessions=next.sessions.filter(s=>s.state==='active'||s.date>=cutoff);
     for(const s of next.sessions)keep.add(s.planSnapshot.weekId);
     next.plans=next.plans.filter(p=>!p.id.startsWith('week:')||keep.has(p.id)||p.to>=cutoff);
+    const healthPruned=archiveOldMeasurements(next,cutoff);
     next.weights=next.weights.filter(w=>w.date>=cutoff);
     next.notes=next.notes.filter(n=>n.date>=cutoff);
     prefs.retention=true;
@@ -410,7 +484,7 @@ export function retentionPlan(data,date=new Date()){
         return data[k].filter(r=>!remaining.has(r.id)).map(r=>[k,r.id]);
     });
     validateBackup(backup(next));
-    return {next,cutoff,deletes,referenceCount:refs.size};
+    return {next,cutoff,deletes,healthPruned,referenceCount:refs.size};
 }
 const text = v => typeof v === 'string';
 const nonneg = v => typeof v === 'number' && Number.isFinite(v) && v >= 0;
@@ -538,6 +612,35 @@ export function validateBackup(b) {
     check(new Set(d.notes.map(n => n.date)).size === d.notes.length, 'Doppelte Tagesnotiz');
     check(d.settings.length === 1 && maps.settings.has('prefs') && optional(d.settings[0].lastBackup, text), 'Einstellungen');
     const prefs=d.settings[0];
+    if(prefs.healthMeasurements!=null){
+        check(Array.isArray(prefs.healthMeasurements),'Gesundheitsmessungen');
+        const keys=new Set();
+        for(const m of prefs.healthMeasurements){
+            check(m&&validDate(m.date)&&['am','pm'].includes(m.slot)&&Array.isArray(m.readings)&&m.readings.length===2&&optional(m.timerUntil,v=>Number.isSafeInteger(v)&&v>0),'Messzeitpunkt');
+            const key=m.date+':'+m.slot;check(!keys.has(key),'Doppelte Gesundheitsmessung');keys.add(key);
+            for(const r of m.readings)check(r&&HEALTH_FIELDS.every(k=>optional(r[k],v=>Number.isSafeInteger(v)&&v>0)),'Blutdruck-/Pulswerte');
+        }
+    }
+    if(prefs.waistMeasurements!=null){
+        check(Array.isArray(prefs.waistMeasurements),'Bauchumfänge');const keys=new Set();
+        for(const w of prefs.waistMeasurements){
+            check(w&&validDate(w.date)&&nonneg(w.cm)&&w.cm>0,'Bauchumfang');
+            const key=weekStart(w.date);check(!keys.has(key),'Doppelter Bauchumfang in Kalenderwoche');keys.add(key);
+        }
+    }
+    if(prefs.healthWeekArchive!=null){
+        check(Array.isArray(prefs.healthWeekArchive),'Wochendurchschnitte');const weeks=new Set();
+        for(const w of prefs.healthWeekArchive){
+            check(w&&validDate(w.week)&&weekStart(w.week)===w.week&&Array.isArray(w.weights)&&!weeks.has(w.week),'Archivwoche');weeks.add(w.week);
+            const scales=new Set();
+            for(const g of w.weights){
+                check(g&&text(g.scaleName)&&Number.isSafeInteger(g.count)&&g.count>0&&nonneg(g.sum)&&g.sum>0&&!scales.has(g.scaleId),'Gewichtsdurchschnitt');
+                rel('scales',g.scaleId,true);scales.add(g.scaleId);
+            }
+            const v=w.vitals;
+            check(v&&int(v.count)&&int(v.partial)&&HEALTH_FIELDS.every(k=>int(v[k])&&(v.count?v[k]>=v.count:v[k]===0)),'Blutdruck-/Pulsdurchschnitt');
+        }
+    }
     if(prefs.retention!=null)check(typeof prefs.retention==='boolean','Aufbewahrung');
     if(prefs.prunedPlanIds!=null)check(Array.isArray(prefs.prunedPlanIds)&&prefs.prunedPlanIds.every(v=>text(v)&&v.startsWith('week:'))&&new Set(prefs.prunedPlanIds).size===prefs.prunedPlanIds.length,'Alte Plan-IDs');
     if(prefs.references!=null){
@@ -562,10 +665,17 @@ export function noteDates(data) {
 }
 export function backup(data) { return { format: 'TrainingLog', version: VERSION, exportedAt: now(), data: clone(data) }; }
 export function report(data, from, to) { if (!from || !to || from > to)
-    return 'Bitte einen gültigen Zeitraum auswählen.'; const inRange = r => r.date >= from && r.date <= to; const dates = [...new Set([...data.sessions, ...data.weights, ...data.notes].filter(inRange).map(r => r.date))].sort(); let out = ['TRAININGSBERICHT', `Zeitraum: ${dateDE(from)} – ${dateDE(to)}`]; const goals = t => `${fmt(t.weight)}${t.weight != null ? ' kg' : ''} | ${t.reps || 'Nicht eingetragen'} Wdh. | ${t.rir || 'Nicht eingetragen'} RIR`; for (const date of dates) {
+    return 'Bitte einen gültigen Zeitraum auswählen.'; const inRange = r => r.date >= from && r.date <= to; const prefs=data.settings[0]; const measurements=(prefs.healthMeasurements??[]).filter(s=>s.readings.some(hasHealthReading)); const waists=prefs.waistMeasurements??[]; const dates = [...new Set([...data.sessions, ...data.weights, ...data.notes,...measurements,...waists].filter(inRange).map(r => r.date))].sort(); let out = ['TRAININGSBERICHT', `Zeitraum: ${dateDE(from)} – ${dateDE(to)}`]; const goals = t => `${fmt(t.weight)}${t.weight != null ? ' kg' : ''} | ${t.reps || 'Nicht eingetragen'} Wdh. | ${t.rir || 'Nicht eingetragen'} RIR`; for (const date of dates) {
     out.push('', dateDE(date));
     for (const w of data.weights.filter(w => w.date === date)) {
         out.push(`Morgengewicht: ${fmt(w.weight)} kg | Waage: ${w.scaleName || 'Nicht angegeben'}${w.note ? ' | Notiz: ' + w.note : ''}`);
+    }
+    for(const w of waists.filter(w=>w.date===date))out.push('Bauchumfang (Bauchnabelhöhe): '+fmt(w.cm)+' cm');
+    for(const m of measurements.filter(m=>m.date===date).sort((a,b)=>a.slot.localeCompare(b.slot))){
+        out.push('Blutdruck und Puls – '+(m.slot==='am'?'Morgens':'Abends')+':');
+        m.readings.forEach((r,i)=>out.push('  Messung '+(i+1)+': '+readingText(r)));
+        const avg=healthAverage(m.readings);
+        out.push('  Durchschnitt: '+vitalsText(avg)+(avg.partial?' | unvollständige Messung nicht einbezogen':''));
     }
     for (const s of data.sessions.filter(s => s.date === date).sort((a, b) => a.created.localeCompare(b.created))) {
         out.push(`\n${s.name.toUpperCase()} | ${sessionLabel(s)}`, `Standort: ${s.locationName || 'Nicht angegeben'}`);
@@ -603,5 +713,34 @@ export function report(data, from, to) { if (!from || !to || from > to)
     for (const n of data.notes.filter(n => n.date === date))
         if (n.text)
             out.push('Zusatzinformationen / Tagesnotiz: ' + n.text);
-} if (!dates.length)
-    out.push('Keine Einträge im Zeitraum.'); out.push('\nENDE DES TRAININGSBERICHTS'); return out.join('\n'); }
+}
+const summaries=healthWeeklySummaries(data,from,to);
+if(summaries.length){
+    out.push('\nWOCHENDURCHSCHNITTE (nur dokumentierte Werte; n = Anzahl vollständiger Messwerte)');
+    for(const w of summaries){
+        const a=w.week<from?from:w.week,b=weekEnd(w.week)>to?to:weekEnd(w.week);
+        out.push(dateDE(a)+' – '+dateDE(b),...summaryLines(data,w));
+        if(a===w.week&&b===weekEnd(w.week))out.push(...compareWeeks(data,w));
+    }
+}
+if(healthArchiveOverlap(data,from,to))out.push('Hinweis: Für angeschnittene archivierte Kalenderwochen können keine exakten Teilzeitraum-Durchschnitte berechnet werden.');
+if(!dates.length&&!summaries.length)out.push('Keine Einträge im Zeitraum.');
+out.push('\nENDE DES TRAININGSBERICHTS'); return out.join('\n'); }
+
+export function compareWeeks(data,row,rows=healthWeeklySummaries(data)){
+    const prev=range('last',new Date(row.week+'T12:00:00'))[0];
+    const prior=rows.find(w=>w.week===prev),out=[];
+    const delta=(v,n=1)=>new Intl.NumberFormat('de-DE',{signDisplay:'exceptZero',minimumFractionDigits:n,maximumFractionDigits:n}).format(v);
+    for(const g of row.weights){
+        const old=prior?.weights.find(o=>o.scaleId===g.scaleId&&g.scaleId!=null);
+        if(old)out.push('Zur Vorwoche · '+(data.scales.find(s=>s.id===g.scaleId)?.name||g.scaleName)+' '+delta(g.sum/g.count-old.sum/old.count,2)+' kg');
+    }
+    const a=row.vitals,b=prior?.vitals;
+    if(a.count&&b?.count){
+        const changes=HEALTH_FIELDS.map(k=>delta(a[k]/a.count-b[k]/b.count));
+        out.push('Zur Vorwoche · Blutdruck '+changes[0]+' / '+changes[1]+' mmHg · Puls '+changes[2]+' bpm');
+    }
+    const waist=week=>data.settings[0].waistMeasurements?.find(w=>weekStart(w.date)===week)?.cm;
+    if(waist(row.week)&&waist(prev))out.push('Zur Vorwoche · Bauchumfang '+delta(waist(row.week)-waist(prev))+' cm');
+    return out;
+}
