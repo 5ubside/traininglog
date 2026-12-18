@@ -122,7 +122,7 @@ export function snapshot(t, data, locationId = null, reuse = true) {
         return { id: id(), plannedItemId: p.id, exerciseId: p.exerciseId, name: p.label || data.exercises.find(e => e.id === p.exerciseId)?.name || 'Übung',
             deviceId: dev?.id ?? null, deviceName: dev?.name ?? '', locationId: loc, locationName: data.locations.find(l => l.id === loc)?.name || '',
             basis, hint: p.hint || '', rest: p.rest || '', plannedDevice: p.deviceLabel || data.devices.find(d => d.id === p.deviceId)?.name || '', plannedBasis: p.basis, note: '', skipped: false,
-            mode:p.mode||'normal',pause:p.pause, sets: expand(p.sets,p.mode,basis) };
+            mode:p.mode||'normal',sideMode:p.sideMode,pause:p.pause, sets: expand(p.sets,p.mode,basis) };
     });
     return { ...(t.occurrence?{occurrenceKey:t.lineage||t.id}:{}),id: id(), templateId: t.id, name: t.name, date: day(), created: now(), updated: now(), state: 'active', locationId, locationName: data.locations.find(l => l.id === locationId)?.name || '', note: '', cursor: 0,
         planSnapshot: { templateId: t.id, name: t.name, weekId: t.weekId || null, hint: t.hint || '', items: t.items.map(p => ({ ...clone(p), name: p.label || data.exercises.find(e => e.id === p.exerciseId)?.name || 'Übung', deviceName: data.devices.find(d => d.id === p.deviceId)?.name || '', locationName: data.locations.find(l => l.id === p.locationId)?.name || '' })) }, items };
@@ -725,7 +725,7 @@ export function report(data, from, to) { if (!from || !to || from > to)
         }
         for (const x of s.items) {
             out.push(`\nÜbung: ${x.name}${x.skipped ? ' (übersprungen)' : ''}`, `Gerät: ${x.deviceName || 'Nicht angegeben'} | Standort: ${x.locationName || 'Nicht angegeben'} | ${TYPES[x.basis]}`);
-            if(x.mode&&x.mode!=='normal'||planItem(s,x)?.mode&&planItem(s,x).mode!==x.mode)out.push('Ausführung · '+modes[x.mode]+' · geplant '+modes[planItem(s,x)?.mode||'normal']);
+            if(x.mode&&x.mode!=='normal'||planItem(s,x)?.mode&&planItem(s,x).mode!==x.mode)out.push('Satzerfassung · '+modes[x.mode]+' · geplant '+modes[planItem(s,x)?.mode||'normal']);
             if (x.hint)
                 out.push('Planhinweis: ' + x.hint);
             if (x.rest) out.push('Satzpause: ' + x.rest);
@@ -768,7 +768,7 @@ export function compareWeeks(data,row,rows=healthWeeklySummaries(data)){
     return out;
 }
 
-export const modes={normal:'Beidseitig',arm:'Einarmig',leg:'Einbeinig'};
+export const modes={normal:'Zusammen',arm:'Einarmig',leg:'Einbeinig',split:'Links und rechts getrennt'};
 export const setName=(v,j)=>v.side?v.pair+' · '+(v.side==='left'?'Links':'Rechts'):String(j+1);
 export function expand(goals,mode,basis,origin='planned',offset=0){
  return goals.flatMap((t,i)=>!mode||mode==='normal'?[set(t,basis,origin)]:
@@ -929,4 +929,36 @@ function overview(d,from,to){
   for(const c of p.changes)lines.push(dateDE(c.date)+' '+({swap:'Termintausch',keep:'Abweichung',skip:'Ausgelassen',correct:'Korrektur'}[c.choice]||'Änderung')+' · '+rows.find(t=>t.id===c.expected)?.name+' → '+rows.find(t=>t.id===c.id)?.name+' · '+c.note);
  }
  return [...lines,...sides(ss),'','DETAILS'];
+}
+
+// Neutral side logging does not imply a particular limb.
+export function pairStatus(g){
+ const labels=['Links','Rechts'];
+ const states=['left','right'].map(side=>{
+  const v=g.find(a=>a.side===side);
+  return !v?'fehlt':v.skipped?'ausgelassen':complete(v)?'fertig':status(v,v.basis)==='Geplant / nicht dokumentiert'?'fehlt':'unvollständig';
+ });
+ if(states[0]===states[1])return {fehlt:'Noch offen',fertig:'✓ Vollständig',ausgelassen:'– Ausgelassen',unvollständig:'Beide unvollständig'}[states[0]];
+ return states.flatMap((s,i)=>s==='fertig'||(s==='fehlt'&&states.includes('unvollständig'))?[]:[labels[i]+' '+s]).join(' · ');
+}
+export function loggingMode(item,separate,planned){
+ if(!separate)return 'normal';
+ return [item.mode,item.sideMode,planned?.mode,planned?.sideMode].find(m=>m==='arm'||m==='leg'||m==='split')||'split';
+}
+export function changeLogging(item,separate,planned){
+ const mode=loggingMode(item,separate,planned);
+ if((item.mode||'normal')===mode)return;
+ if(planned){
+  if(hasWork(item)||item.skipped||item.sets.some(v=>v.manual||v.completedOnce||v.copied||v.linked||v.basis!==item.basis))
+   throw Error('Die Erfassung bleibt unverändert. Eingaben, ausgelassene Sätze oder eigene Gewichtsbezüge lassen sich nicht eindeutig übertragen.');
+  const next=groups(item).flatMap((g,i)=>{
+   const v=g[0],source=planned.sets.find(t=>t.id===v.target.id||t.left?.id===v.target.id||t.right?.id===v.target.id);
+   if(!separate&&g.length!==2)throw Error('Dieses Paar ist auf mehrere Übungen verteilt. Die Erfassung bleibt unverändert.');
+   const rows=expand([source||v.target],mode,v.basis,v.origin,i);
+   rows[0].id=v.id;return rows;
+  });
+  unlink(item);item.sets=next;
+ }
+ if(!separate&&item.mode)item.sideMode=item.mode;
+ item.mode=mode;
 }

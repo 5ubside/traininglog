@@ -80,7 +80,30 @@ function endGesture(){gestureActive=false;gestureUntil=Date.now()+180;}
 for(const event of ['pointerup','pointercancel','click'])document.addEventListener?.(event,endGesture,{capture:true});
 window.addEventListener?.('blur',endGesture);
 // Hide the fixed tab bar only while the real visual viewport is reduced by the keyboard.
+function captureControl(x,apply){
+ const separate=(x.mode||'normal')!=='normal';
+ const error=el('small',{class:'error',role:'alert'});
+ const options=['Zusammen','Links und rechts getrennt'].map((label,i)=>el('button',{
+  type:'button','aria-pressed':String(separate===!!i),onclick:()=>{
+   if(separate===!!i)return;
+   try{apply(!!i)}catch(e){error.textContent=e.message}
+  }
+ },label));
+ return el('fieldset',{class:'capture'},el('legend',{},'Satzerfassung'),div('choice',options),
+  p(separate?'Gewicht, Wiederholungen und RIR für jede Seite einzeln eintragen.':'Ein Eintrag für den ganzen Satz.'),error);
+}
+const sideName=v=>v.side==='left'?'Links':'Rechts';
+function keepVisible(){
+ const n=document.activeElement;if(!n?.matches?.('.numeric input'))return;
+ const view=window.visualViewport,rect=n.getBoundingClientRect(),top=(view?.offsetTop||0)+75,bottom=(view?.offsetTop||0)+(view?.height||window.innerHeight)-24;
+ if(rect.top<top||rect.bottom>bottom)window.scrollBy(0,rect.top-(top+bottom-rect.height)/2);
+}
+const exercisesText=n=>n+(n===1?' Übung':' Übungen');
+function unitState(value){
+ return el('span',{class:'unit-status'},({done:'✓ Erledigt',next:'Als Nächstes',skipped:'– Ausgelassen',active:'Begonnen',open:'Offen'})[value]);
+}
 function keyboardViewport(){
+    requestAnimationFrame(keepVisible);
     const vv=window.visualViewport;
     document.body.classList.toggle('keyboard-open',!!vv&&window.innerHeight-vv.height>140);
 }
@@ -238,6 +261,7 @@ function home() {
     const inWeek=s=>!plan||(s.date>=plan.from&&s.date<=plan.to);
     const completed=new Set(data.sessions.filter(s=>s.state==='done'&&inWeek(s)).map(s=>s.templateId));
     const skipped=new Set(data.sessions.filter(s=>s.state==='skipped'&&inWeek(s)).map(s=>s.templateId));
+    const upcoming=templates().find(t=>t.items.length&&!completed.has(t.id)&&!skipped.has(t.id)&&t.id!==a?.templateId);
     return [div('date-line',new Date().toLocaleDateString('de-DE',{weekday:'long',day:'numeric',month:'long'})),el('h1',{},'Heute'),
         a?card(div('eyebrow','AKTIVES TRAINING'),h(a.name),p(displayDate(a.date)+' · '+(a.locationName||'Standort offen')),button('Training fortsetzen',()=>openSession(a),'primary full')):null,
         healthHome(),
@@ -247,14 +271,15 @@ function home() {
         !configured?card(h('Dein erster Wochenplan'),p('Importiere die Trainingsplandatei deines Coaches. Übungen, Sätze und Vorgaben werden automatisch eingerichtet.'),button('Trainingsplan importieren',()=>changeTab('Trainingsplan'),'primary full')):null,
         configured?div('grid units',templates().map(t=>{
             const last=data.sessions.filter(s=>s.templateId===t.id&&s.state==='done').sort((a,b)=>b.date.localeCompare(a.date))[0];
-            return el('button',{class:'unit '+(completed.has(t.id)?'unit-done':skipped.has(t.id)?'unit-skipped':''),disabled:!!a,onclick:()=>action(async()=>{
+            const state=t.id===a?.templateId?'active':completed.has(t.id)?'done':skipped.has(t.id)?'skipped':upcoming===t?'next':'open';
+            return el('button',{class:'unit unit-'+state,disabled:!!a,onclick:()=>action(async()=>{
                 if(!t.items.length){tab='Trainingsplan';planId=null;render();toast('Bitte zuerst einen Wochenplan importieren.');return;}
                 const previous=data.sessions.find(s=>s.templateId===t.id&&s.date===M.day()&&s.state==='skipped');
                 if(previous){openSession(previous);return;}
                 if(!location||!lookup('locations',location)){toast('Bitte zuerst den Trainingsstandort auswählen.');document.querySelector('[aria-label="Trainingsstandort"]')?.focus();return;}
                 const s=await DB.start(db,M.snapshot(t,data,location));if(!lookup('sessions',s.id))data.sessions.push(s);openSession(s);
-            })},div('row between',el('strong',{},t.name),completed.has(t.id)?el('span',{class:'green','aria-label':'Diese Woche dokumentiert'},'✓'):skipped.has(t.id)?el('span',{class:'muted','aria-label':'Diese Woche ausgelassen'},'–'):null),
-            el('small',{},t.items.length+' Übungen · '+t.items.reduce((n,x)=>n+x.sets.length,0)+' Sätze'),el('small',{},skipped.has(t.id)&&!completed.has(t.id)?'Diese Woche ausgelassen':last?'Letztes: '+displayDate(last.date):'Noch nicht trainiert'));
+            })},div('row between',el('strong',{},t.name),unitState(state)),
+            el('small',{},exercisesText(t.items.length)+' · '+t.items.reduce((n,x)=>n+x.sets.length,0)+' Sätze'),el('small',{},skipped.has(t.id)&&!completed.has(t.id)?'Diese Woche ausgelassen':last?'Letztes: '+displayDate(last.date):'Noch nicht trainiert'));
         })):null,
         configured&&!a?button('Training auslassen',()=>skipDialog(null,location),'full subtle'):null,
         button('Notizen & Regeneration  ›',()=>{selectedDay=M.day();changeTab('Zusatzinformationen');},'full subtle')];
@@ -406,8 +431,8 @@ function importPanel() {
     const i=importPreview?.info;
     return card(h('Wochenplan oder Standorte importieren'),p('Wochenplan, Standortdatei oder Geräteupdate auswählen. Bestehende Leistungen und Notizen bleiben erhalten.'),choose,
         importError?p(importError,'error'):null,
-        i?div('import-preview',h(i.name),i.setup?p(i.count+' neue oder ergänzte Stammdatensätze · '+i.locations+' Standorte · '+i.devices+' Geräte','large-stat'):p(M.dateDE(i.start)+' – '+M.dateDE(i.end)),i.setup?p(i.revision?'Geräteinventar aktualisieren. '+i.archived+' alte Geräte bleiben für den Verlauf gespeichert. Trainingsplan, Satzwerte und Notizen bleiben unverändert.':'Nur Standort- und Gerätekonfiguration. Trainingsplan, Leistungen und Notizen bleiben unverändert.'):p(i.count+' Übungen · '+i.setCount+' Arbeitssätze','large-stat'),
-            ...(i.units||[]).map(u=>div('row between line-lite',el('strong',{},u.name),el('small',{},u.count+' Übungen · '+u.sets+' Sätze'))),
+        i?div('import-preview',h(i.name),i.setup?p(i.count+' neue oder ergänzte Stammdatensätze · '+i.locations+' Standorte · '+i.devices+' Geräte','large-stat'):p(M.dateDE(i.start)+' – '+M.dateDE(i.end)),i.setup?p(i.revision?'Geräteinventar aktualisieren. '+i.archived+' alte Geräte bleiben für den Verlauf gespeichert. Trainingsplan, Satzwerte und Notizen bleiben unverändert.':'Nur Standort- und Gerätekonfiguration. Trainingsplan, Leistungen und Notizen bleiben unverändert.'):p(exercisesText(i.count)+' · '+i.setCount+' Arbeitssätze','large-stat'),
+            ...(i.units||[]).map(u=>div('row between line-lite',el('strong',{},u.name),el('small',{},exercisesText(u.count)+' · '+u.sets+' Sätze'))),
             i.sessions||i.weights||i.notes?p('Zusätzlich aus dem Erstimport: '+i.sessions+' Trainings, '+i.weights+' Morgengewichte, '+i.notes+' Tagesnotizen.'):null,
             ...(i.corrections||[]).map(c=>el('details',{open:''},el('summary',{},M.dateDE(c.date)+' · '+c.unit+' · '+c.count+' Zuordnungen korrigieren'),p('Nur Geräte-, Standort- und Bezugsartkorrekturen. Die tatsächlich eingetragenen Satzwerte und Notizen bleiben erhalten.'),...c.items.map(v=>p(v)))),
             i.diff?el('details',{open:''},el('summary',{},'Änderungen prüfen'),...i.diff.map(line=>p(line,'diff'))):null,...i.conflicts.map(c=>p(c,'warning')),active()?p(i.setup?'Offene Übungen erhalten eindeutige Geräte automatisch; vorhandene Leistungen und der Plan-Snapshot bleiben unangetastet.':'Ein begonnenes Training behält seinen bisherigen Plan.','warning'):null,
@@ -420,7 +445,7 @@ function importPanel() {
 }
 function plans() { if (!planId) {
     const archives=data.plans.filter(p=>p.id.startsWith('week:')||p.order).sort((a,b)=>b.from.localeCompare(a.from)||b.importedAt.localeCompare(a.importedAt));
-    return [...title('Trainingsplan',planSubtitle()),importPanel(),...templates().filter(t=>!t.restDay).map(t=>card(div('row between',h(t.name),button('Bearbeiten',()=>{planId=t.id;render();},'link')),p(t.items.length+' Übungen · '+t.items.reduce((n,x)=>n+x.sets.length,0)+' Sätze'),
+    return [...title('Trainingsplan',planSubtitle()),importPanel(),...templates().filter(t=>!t.restDay).map(t=>card(div('row between',h(t.name),button('Bearbeiten',()=>{planId=t.id;render();},'link')),p(exercisesText(t.items.length)+' · '+t.items.reduce((n,x)=>n+x.sets.length,0)+' Sätze'),
         ...t.items.map(x=>div('row between line-lite',el('span',{},x.label||lookup('exercises',x.exerciseId)?.name||'Übung'),el('small',{},x.sets.length+' Sätze'))))),
         archives.length?card(h('Planarchiv'),archives.length>planLimit?button('Weitere Pläne',()=>{planLimit+=12;render()},'full'):null,...archives.slice(0,planLimit).map(a=>el('details',{},el('summary',{},a.name+' · '+M.dateDE(a.from)),a.order?button('Split öffnen',()=>{const prefs=data.settings[0];prefs.activePlanId=a.id;importFile=null;importPreview=null;persist('settings',prefs);changeTab('Training')},'full'):null,...a.templates.map(t=>div('line-lite',el('strong',{},t.name),...t.items.map(x=>p((x.label||lookup('exercises',x.exerciseId)?.name)+' · '+x.sets.length+' Sätze · '+x.sets.map(y=>M.fmt(y.weight)+' kg / '+y.reps+' / '+y.rir).join(' | ')))))))):null];
 } const t = lookup('templates', planId); let newName = '', existing = null; const patch = () => persist('templates', t); const add = () => { let e = lookup('exercises', existing), newExercise = false; if (!e && newName.trim()) {
@@ -453,7 +478,7 @@ else
             render();
             return;
         }
-    } patch(); render(); }), select('Ausführung',x.mode||'normal',Object.entries(M.modes),v=>{x.mode=v;patch()},false), select('Gewichtsbezugsart', x.basis, optsBasis(), v => { x.basis = v; patch(); }, false), input('Satzpause', x.rest || '', v => { x.rest=v; patch(); }), note('Planhinweis', x.hint, v => { x.hint = v; patch(); }), ...x.sets.map((s, j) => div('line', div('row between', el('strong', {}, `Satz ${j + 1}`), button('Entfernen', () => { x.sets.splice(j, 1); patch(); render(); }, 'danger')), div('triple', input('Ziel kg', s.weight == null ? '' : M.fmt(s.weight), (raw, r) => { if (r.valid) {
+    } patch(); render(); }), captureControl(x,v=>{M.changeLogging(x,v);patch();render()}), select('Gewichtsbezugsart', x.basis, optsBasis(), v => { x.basis = v; patch(); }, false), input('Satzpause', x.rest || '', v => { x.rest=v; patch(); }), note('Planhinweis', x.hint, v => { x.hint = v; patch(); }), ...x.sets.map((s, j) => div('line', div('row between', el('strong', {}, `Satz ${j + 1}`), button('Entfernen', () => { x.sets.splice(j, 1); patch(); render(); }, 'danger')), div('triple', input('Ziel kg', s.weight == null ? '' : M.fmt(s.weight), (raw, r) => { if (r.valid) {
         s.weight = r.value;
         patch();
     } }, { numeric: true, mode: 'text', parser: M.parseTargetWeight, placeholder: '40–45', errorText: 'Zahl oder aufsteigender Bereich' }), input('Ziel Wdh.', s.reps, v => { s.reps = v; patch(); }, { placeholder: '8–12' }), input('Ziel RIR', s.rir, v => { s.rir = v; patch(); }, { placeholder: '0–2 / 3+' })))), button('+ Plansatz', () => { x.sets.push({ ...M.clone(x.sets.at(-1) || M.target()), id: M.id() }); patch(); render(); }, 'full'))), card(h('Übung hinzufügen'), select('Vorhandene Übung', null, byName('exercises'), v => existing = v), input('Oder neue Übung', '', v => newName = v), button('Übung hinzufügen', add, 'primary full'))]; }
@@ -495,7 +520,7 @@ function sessionView(s) {
     if(s.state==='skipped')return skippedView(s);
     const patch=()=>{s.updated=M.now();return persist('sessions',s);};
     const timer=pauseBar(s,patch),refIndex=M.referenceIndex(data.sessions);
-    const weightCopyButtons=[], detailsNodes=[], progress=el('progress',{value:0,max:1}), exerciseProgress=el('span',{class:'muted'}),setProgress=el('strong',{class:'green'});
+    const weightCopyButtons=[], detailsNodes=[], progress=el('progress',{value:0,max:1}), exerciseProgress=el('span',{class:'muted'}),setProgress=el('strong',{class:'count-violet'});
     function refresh(){
         const total=s.items.reduce((n,x)=>n+M.groups(x).length,0),logged=s.items.reduce((n,x)=>n+(x.skipped?0:M.groups(x).filter(M.groupDone).length),0);
         const resolved=s.items.filter(M.resolvedExercise).length;
@@ -733,33 +758,36 @@ function sessionView(s) {
             replaced?p('Ersatz für: '+(planned?.name||'ursprüngliche Übung'),'hint'):null,
             !applicable?div('coach-unavailable',el('strong',{},'Keine passende Coach-Vorgabe'),
                 p(replaced?'Die ursprünglichen Ziele gelten nicht für die Ersatzübung.':'Keine bestätigte gerätespezifische Vorgabe. Die ursprünglichen Ziele dienen nur zur Orientierung.'),
-                replaced?el('details',{},el('summary',{},'Ursprüngliche Planung ansehen'),p((planned?.name||x.name)+(x.plannedDevice?' · '+x.plannedDevice:'')+' · '+M.TYPES[x.plannedBasis??x.basis]),...(x.sets||[]).map((v,j)=>p('Satz '+(j+1)+': '+goalText(v.target)))):null):null,
+                replaced?el('details',{},el('summary',{},'Ursprüngliche Planung ansehen'),p((planned?.name||x.name)+(x.plannedDevice?' · '+x.plannedDevice:'')+' · '+M.TYPES[x.plannedBasis??x.basis]),...(x.sets||[]).map((v,j)=>p('Satz '+M.setName(v,j)+': '+goalText(v.target)))):null):null,
             common&&allSameScope&&!replaced?div('goal-panel',el('small',{},M.targetLabel(scope)),el('strong',{},goalText(x.sets[0].target)),p(M.TYPES[x.plannedBasis??x.basis],'hint'),
                 scope==='equivalent'?p('Gewicht als Orientierung; Gerätehistorie bleibt getrennt.','hint'):null):null,
             coachText(x.hint),register(x),
-            select('Ausführung',x.mode||'normal',Object.entries(M.modes),mode=>{
-              if(M.hasWork(x)&&(!x.mode||x.mode==='normal'||mode==='normal')){toast('Bereits erfasste Seiten bleiben geschützt. Modus vor der Eingabe wählen.');rebuild(i);return}
-              if(!M.hasWork(x)){M.unlink(x);x.sets=M.expand(M.groups(x).map(g=>planned?.sets[(g[0].pair||x.sets.indexOf(g[0])+1)-1]||g[0].target),mode,x.basis)}
-              x.mode=mode;rebuild(i);
-            },false));
+            captureControl(x,v=>{M.changeLogging(x,v,planned||{sets:[]});rebuild(i)}));
         const weightFields=new Map();
-        x.sets.forEach((v,j)=>{
-            const ref=M.reference(refIndex,s,x,j,data.settings[0].references??[]), stat=el('span',{class:'set-status'},M.status(v,v.basis));
-            const delta=p(M.difference(v,ref),'delta'),section=div('set-row');section.dataset.set=j;
+        const refs=x.sets.map((v,j)=>M.reference(refIndex,s,x,j,data.settings[0].references??[]));
+        const allMissing=refs.every(r=>!r);
+        const deltaText=(v,ref)=>{const d=M.difference(v,ref);return d&&v.side?sideName(v)+' · '+d:d};
+        const firstPair=M.groups(x)[0]?.[0];
+        const renderRow=(v,j,onChange=()=>{})=>{
+            const ref=refs[j], stat=el('span',{class:'set-status'},M.status(v,v.basis));
+            const delta=p(deltaText(v,ref),'delta'),section=div('set-row');section.dataset.set=j;
             function change(k,raw,r){
-                const was=M.resolvedExercise(x);
-                M.record(s,x,v,k,raw,r,data.settings[0]);timer.tick();
+                const was=M.exerciseState(x)==='complete';
+                M.record(s,x,v,k,raw,r,data.settings[0]);timer.tick();if(v.side)section.querySelector('.side-title').textContent=sideName(v);
                 for(const [z,n] of weightFields)if(z.linked){n.value=M.displayed(x,z);n.classList.add('linked')}
                 if(!v.linked)weightFields.get(v)?.classList.remove('linked');
-                delta.textContent=M.difference(v,ref);
-                stat.textContent=M.status(v,v.basis);refresh();patch();
+                delta.textContent=deltaText(v,ref);
+                stat.textContent=M.status(v,v.basis);onChange();refresh();patch();
                 if(!was&&M.exerciseState(x)==='complete')detailsNodes[i].pendingComplete=true;
-                if(!M.resolvedExercise(x))detailsNodes[i].pendingComplete=false;
+                if(M.exerciseState(x)!=='complete')detailsNodes[i].pendingComplete=false;
             }
             const numeric=div('triple numeric',...['weight','reps','rir'].map((k,index)=>{
                 const label=input(['kg','Wdh.','RIR'][index],k==='weight'?M.displayed(x,v):v.raw[k]??(v[k]==null?'':M.fmt(v[k])),(raw,r)=>change(k,raw,r),
-                    {numeric:true,parser:raw=>M.parseActual(k,raw),legacyPending:M.legacyUnrecorded(k,v.raw[k]??'',v[k]),mode:k==='rir'?'text':'decimal',placeholder:'–',errorText:k==='reps'?'Ganze oder halbe Wdh.':k==='rir'?'Zahl, Bereich oder 3+':'Ungültiges Gewicht'});
-                const n=label.querySelector('input');n.dataset.field=k;if(k==='weight'){weightFields.set(v,n);if(v.linked)n.classList.add('linked')}if(k==='rir'){n.setAttribute('title','0, 1–2 oder 3+ möglich');}n.setAttribute('enterkeyhint',k==='rir'?'done':'next');
+                    {shortLabel:v.side?el('span',{class:'short-metric'},['kg','Wdh.','RIR'][index]):['kg','Wdh.','RIR'][index],numeric:true,parser:raw=>M.parseActual(k,raw),legacyPending:M.legacyUnrecorded(k,v.raw[k]??'',v[k]),mode:k==='rir'?'text':'decimal',placeholder:'–',errorText:k==='reps'?'Ganze oder halbe Wdh.':k==='rir'?'Zahl, Bereich oder 3+':'Ungültiges Gewicht'});
+                const n=label.querySelector('input');n.dataset.field=k;
+                n.addEventListener('focus',()=>requestAnimationFrame(keepVisible));
+                if(v.side)n.setAttribute('aria-label','Satz '+v.pair+', '+sideName(v).toLowerCase()+', '+['Gewicht in kg','Wiederholungen','RIR'][index]);
+                if(k==='weight'){weightFields.set(v,n);if(v.linked)n.classList.add('linked')}if(k==='rir'){n.setAttribute('title','0, 1–2 oder 3+ möglich');}n.setAttribute('enterkeyhint',k==='rir'?'done':'next');
                 n.addEventListener('keydown',e=>{if(e.key==='Enter'){if(k==='rir'&&n.readOnly)return;e.preventDefault();const next=numeric.querySelectorAll('input')[index+1];if(next)next.focus();else n.blur();}});
                 n.addEventListener('blur',()=>scheduleFinish(i));
                 if(k==='weight'&&v.basis==='none'){n.disabled=true;n.placeholder='–';}
@@ -773,22 +801,22 @@ function sessionView(s) {
                     n.addEventListener('click',()=>{if(n.readOnly)pick();});
                     n.addEventListener('blur',()=>{n.readOnly=true;n.setAttribute('inputmode','none');});
                     n.addEventListener('keydown',e=>{if(n.readOnly&&e.key==='Enter'){e.preventDefault();pick();}});
-                    const quick=button('Auswahl',pick,'wheel-trigger');quick.setAttribute('aria-label','RIR schnell auswählen');
+                    const quick=button(v.side?'⌄':'Auswahl',pick,'wheel-trigger');quick.setAttribute('aria-label',(v.side?'Satz '+M.setName(v,j)+' · ':'')+'RIR schnell auswählen');
                     return div('numeric-field',label,quick);
                 }
                 if(k==='weight'&&v.basis==='none')return div('numeric-field',label);
-                const wheel=button('Zahlenrad',()=>{
+                const wheel=button(v.side?'↕':'Zahlenrad',()=>{
                     const suggestion=k==='weight'&&v.linked?M.parse(M.displayed(x,v)).value:M.wheelSuggestion(s,x,j,k,ref,data.devices);
                     openNumberWheel(k,v[k],suggestion,value=>{
                         const raw=M.fmt(value);n.value=raw;n.setAttribute('aria-invalid','false');label.querySelector('.error').textContent='';
                         change(k,raw,M.parseActual(k,raw));scheduleFinish(i);
                     },()=>n.focus());
                 },'wheel-trigger');
-                wheel.setAttribute('aria-label',k==='weight'?'Gewicht mit Zahlenrad eingeben':'Wiederholungen mit Zahlenrad eingeben');
+                wheel.setAttribute('aria-label',(v.side?'Satz '+M.setName(v,j)+' · ':'')+(k==='weight'?'Gewicht mit Zahlenrad eingeben':'Wiederholungen mit Zahlenrad eingeben'));
                 return div('numeric-field',label,wheel);
             }));
             let quick=null;
-            if(j>0){
+            if(j>0&&!v.side){
                 quick=button('kg vom Vorsatz übernehmen',()=>{
                     const previous=x.sets[j-1];if(!previous||previous.skipped||previous.weight==null||v.weight!=null||v.basis!==previous.basis)return;
                     const field=numeric.querySelector('[data-field="weight"]');
@@ -798,17 +826,55 @@ function sessionView(s) {
                 },'quick-weight');
                 weightCopyButtons.push({button:quick,x,j});
             }
+            const prev=v.side?x.sets.find(a=>a.side===v.side&&a.pair===v.pair-1):x.sets[j-1];
+            const remove=button(v.side?'Satz '+v.pair+' entfernen':'Satz entfernen',()=>{
+                if(!confirm(v.side?'Satz '+v.pair+' mit beiden Seiten entfernen?':'Satz endgültig entfernen?'))return;
+                const affected=a=>v.side?a.pair===v.pair:a===v;
+                if(x.sets.some(a=>affected(a)&&a.id===x.sourceWeight))M.unlink(x);
+                x.sets=x.sets.filter(a=>!affected(a));rebuild(i);
+            },'danger full');
+            const options=div('row-actions',v.side?el('strong',{},sideName(v)):null,
+                    select('Gewichtsbezugsart Satz '+M.setName(v,j),v.basis,optsBasis(),b=>{if(v.weight!=null&&!confirm('Bezugsart ändern? Keine Umrechnung.')){render();return;}if(x.sourceWeight===v.id)M.unlink(x);delete v.linked;v.basis=b;rebuild(i);},false),
+                    prev&&!prev.skipped&&prev.weight!=null&&v.basis===prev.basis?button('kg vom vorherigen Satz übernehmen',()=>{if(v.weight!=null&&!confirm('Gewicht überschreiben?'))return;delete v.linked;v.manual=true;v.weight=prev.weight;v.raw.weight=M.fmt(v.weight);v.skipped=false;x.skipped=false;rebuild(i);},'full'):null,
+                    ref?button('Letzte Leistung übernehmen',()=>{if([v.weight,v.reps,v.rir].some(n=>n!=null)&&!confirm('Vorhandene Eingaben überschreiben?'))return;delete v.linked;v.manual=true;v.completedOnce=true;for(const k of ['weight','reps','rir']){v[k]=ref[k];v.raw[k]=ref[k]==null?'':M.fmt(ref[k]);}v.skipped=false;x.skipped=false;rebuild(i);},'full'):null,
+                    button(v.side?sideName(v)+(v.skipped?' wieder aufnehmen':' auslassen'):v.skipped?'Satz wieder aufnehmen':'Satz auslassen',()=>{if(!v.skipped&&[v.weight,v.reps,v.rir].some(n=>n!=null)&&!confirm('Satz auslassen? Eingaben bleiben erhalten.'))return;v.skipped=!v.skipped;openOverride=i;rebuild(i);},'full'),
+                    v.side?null:remove);
+            const issue=focusIssue?.exerciseIndex===i&&focusIssue?.setIndex===j&&focusIssue?.field==='basis';
+            if(v.side){
+                section.className='pair-side '+v.side;
+                section.append(el('strong',{class:'side-title'},sideName(v)+(v.skipped?' –':'')),numeric);
+                return {v,section,ref,options,remove,delta,issue};
+            }
             section.append(...[div('row between',el('strong',{},'Satz '+M.setName(v,j)+(v.origin==='extra'?' · Zusatz':'')),stat),
                 (!common||!allSameScope)&&!replaced?p(M.targetLabel(M.targetScope(s,x,v.basis,data.devices))+': '+goalText(v.target),'hint'):null,
                 p(ref?'Letztes Mal ('+displayDate(ref.date)+'): '+M.fmt(ref.weight)+' kg · '+M.fmt(ref.reps)+' Wdh. · '+M.fmt(ref.rir)+' RIR':'Noch keine Trainingsdaten für dieses Gerät.','history'),coachText(v.target.hint),v.target.pause?p('Pause · '+v.target.pause+' s'):null,delta,numeric,quick?div('quick-row',quick):div('empty'),
-                el('details',{class:'set-options',open:focusIssue?.exerciseIndex===i&&focusIssue?.setIndex===j&&focusIssue?.field==='basis'?'':null},el('summary',{},'Satzoptionen'),
-                    select('Gewichtsbezugsart Satz '+(j+1),v.basis,optsBasis(),b=>{if(v.weight!=null&&!confirm('Bezugsart ändern? Keine Umrechnung.')){render();return;}if(x.sourceWeight===v.id)M.unlink(x);delete v.linked;v.basis=b;rebuild(i);},false),
-                    j>0&&x.sets[j-1].weight!=null&&v.basis===x.sets[j-1].basis?button('kg vom vorherigen Satz übernehmen',()=>{if(v.weight!=null&&!confirm('Gewicht überschreiben?'))return;delete v.linked;v.manual=true;v.weight=x.sets[j-1].weight;v.raw.weight=M.fmt(v.weight);v.skipped=false;x.skipped=false;rebuild(i);},'full'):null,
-                    ref?button('Letzte Leistung übernehmen',()=>{if([v.weight,v.reps,v.rir].some(n=>n!=null)&&!confirm('Vorhandene Eingaben überschreiben?'))return;delete v.linked;v.manual=true;v.completedOnce=true;for(const k of ['weight','reps','rir']){v[k]=ref[k];v.raw[k]=ref[k]==null?'':M.fmt(ref[k]);}v.skipped=false;x.skipped=false;rebuild(i);},'full'):null,
-                    button(v.skipped?'Satz wieder aufnehmen':'Satz auslassen',()=>{if(!v.skipped&&[v.weight,v.reps,v.rir].some(n=>n!=null)&&!confirm('Satz auslassen? Eingaben bleiben erhalten.'))return;v.skipped=!v.skipped;rebuild(i);},'full'),
-                    button('Satz entfernen',()=>{if(confirm(v.side?'Ganzes Satzpaar entfernen?':'Satz endgültig entfernen?')){if(x.sourceWeight===v.id||v.side&&x.sets.some(a=>a.pair===v.pair&&a.id===x.sourceWeight))M.unlink(x);x.sets=x.sets.filter(a=>v.side?a.pair!==v.pair:a!==v);rebuild(i);}},'danger full'))].filter(Boolean));
+                el('details',{class:'set-options',open:issue?'':null},el('summary',{},'Satzoptionen'),options)].filter(Boolean));
             body.append(section);
-        });
+        };
+        for(const group of M.groups(x)){
+            const first=group[0];
+            if(!first.side){renderRow(first,x.sets.indexOf(first));continue}
+            const badge=el('span',{class:'pair-status','aria-live':'polite'});
+            const sync=()=>{badge.textContent=M.pairStatus(group)};
+            const rows=['left','right'].map(side=>group.find(v=>v.side===side)).map(v=>v?renderRow(v,x.sets.indexOf(v),sync):null);
+            const present=rows.filter(Boolean);
+            sync();
+            const info=fn=>{
+                const parts=rows.map(r=>r?fn(r):'');
+                if(parts[0]===parts[1])return parts[0]?coachText(parts[0]):null;
+                return parts.map((value,k)=>value?coachText((k?'Rechts':'Links')+' · '+value):null);
+            };
+            const history=present.some(r=>r.ref)?rows.map((r,k)=>r?p((k?'Rechts':'Links')+' · '+(r.ref?displayDate(r.ref.date)+' · '+goalText(r.ref):'Kein Vergleichswert'),'history'):null):
+                !allMissing||first===firstPair?p('Noch keine Trainingsdaten für dieses Gerät.','history'):null;
+            body.append(div('pair-card',
+                div('pair-header',el('strong',{},'Satz '+first.pair+(first.origin==='extra'?' · Zusatz':'')),badge),
+                (!common||!allSameScope)&&!replaced?info(({v})=>M.targetLabel(M.targetScope(s,x,v.basis,data.devices))+' · '+goalText(v.target)):null,
+                info(({v})=>v.target.hint||''),info(({v})=>v.target.pause?'Pause · '+v.target.pause+' s':''),
+                div('pair-matrix',div('pair-axis',...['','kg','Wdh.','RIR'].map(t=>el('span',{},t))),
+                    rows.map((r,k)=>r?.section||div('absent',(k?'Rechts':'Links')+' in anderer Übung'))),
+                div('pair-context',history,...present.map(r=>r.delta)),
+                el('details',{class:'set-options',open:present.some(r=>r.issue)?'':null},el('summary',{},'Satzoptionen'),...present.map(r=>r.options),present[0].remove)));
+        }
         body.append(button('+ Zusätzlicher Satz',()=>{x.sets.push(...M.expand([M.target()],x.mode,x.basis,'extra',Math.max(0,...x.sets.map(y=>y.pair||0))));M.linkWeights(x);x.skipped=false;rebuild(i);},'full subtle'),
             el('details',{},el('summary',{},x.note?'Übungsnotiz · vorhanden':'Übungsnotiz'),note('Notiz',x.note,v=>{x.note=v;patch();})),
             button(x.skipped?'Übung wieder aufnehmen':'Übung überspringen',()=>{if(!x.skipped&&x.sets.some(v=>[v.weight,v.reps,v.rir].some(n=>n!=null))&&!confirm('Übung überspringen? Eingaben bleiben erhalten.'))return;x.skipped=!x.skipped;if(x.skipped&&s.state==='active'){s.cursor=Math.max(0,nextIndex(i));}rebuild();},'full subtle'));
@@ -857,7 +923,7 @@ function settings() { const master = (k, label, fields) => { const entry = (r, i
 } if (k === 'devices' && !r.locationId) {
     toast('Bitte Standort auswählen.');
     return;
-} persist(k, r); render(); toast('Eintrag übernommen.'); }, 'full')); }; const fresh = { id: M.id(), name: '', ...(k === 'locations' ? { chain: '' } : k === 'devices' ? { locationId: null, basis: 'machine', manufacturer: '', model: '', note: '', exerciseIds: [] } : {}) }; return card(h(label), ...data[k].map(r => { const edit = M.clone(r); return el('details', {}, el('summary', {}, r.name+(r.archived?' · Archiv':'')), entry(edit)); }), entry(fresh, true)); }; const named = r => input('Name', r.name, v => r.name = v); const prefs = data.settings[0]; return [...title('Einstellungen', 'Version 2.0 · Stammdaten und Datensicherung'), card(h('Datenspeicherung'), p(offline ? 'Offline-Paket eingerichtet.' : 'Offline-Paket noch nicht bestätigt.'), p('Alle Trainingsdaten bleiben lokal. Das Löschen von Website-Daten, eine Neuinstallation, ein Gerätewechsel oder eine andere Web-App-Adresse können zum Verlust führen. Safari und die Home-Bildschirm-App können getrennte Datenbestände haben.'), !navigator.locks ? p('Dieser Browser unterstützt keine Schreibsperre zwischen Tabs. Nur eine Instanz gleichzeitig verwenden.') : null, p('Regelmäßig JSON-Backups sichern. Diese enthalten persönliche Daten und sind nicht verschlüsselt.'), button('Dauerhafte Speicherung anfragen', async () => { try {
+} persist(k, r); render(); toast('Eintrag übernommen.'); }, 'full')); }; const fresh = { id: M.id(), name: '', ...(k === 'locations' ? { chain: '' } : k === 'devices' ? { locationId: null, basis: 'machine', manufacturer: '', model: '', note: '', exerciseIds: [] } : {}) }; return card(h(label), ...data[k].map(r => { const edit = M.clone(r); return el('details', {}, el('summary', {}, r.name+(r.archived?' · Archiv':'')), entry(edit)); }), entry(fresh, true)); }; const named = r => input('Name', r.name, v => r.name = v); const prefs = data.settings[0]; return [...title('Einstellungen', 'Version 2.1 · Stammdaten und Datensicherung'), card(h('Datenspeicherung'), p(offline ? 'Offline-Paket eingerichtet.' : 'Offline-Paket noch nicht bestätigt.'), p('Alle Trainingsdaten bleiben lokal. Das Löschen von Website-Daten, eine Neuinstallation, ein Gerätewechsel oder eine andere Web-App-Adresse können zum Verlust führen. Safari und die Home-Bildschirm-App können getrennte Datenbestände haben.'), !navigator.locks ? p('Dieser Browser unterstützt keine Schreibsperre zwischen Tabs. Nur eine Instanz gleichzeitig verwenden.') : null, p('Regelmäßig JSON-Backups sichern. Diese enthalten persönliche Daten und sind nicht verschlüsselt.'), button('Dauerhafte Speicherung anfragen', async () => { try {
         const ok = await navigator.storage?.persist?.();
         toast(ok ? 'Browser meldet dauerhaften Speichermodus. Backup weiterhin empfohlen.' : 'Speicherschutz nicht gewährt oder nicht unterstützt.');
     }
@@ -891,7 +957,7 @@ function settings() { const master = (k, label, fields) => { const entry = (r, i
         } } }))), master('locations', 'Fitnessstudio-Standorte', r => [named(r), input('Fitnessstudiokette (optional)', r.chain, v => r.chain = v)]), master('devices', 'Geräte', (r, isNew) => [named(r), isNew ? select('Standort', r.locationId, byName('locations'), v => r.locationId = v) : p('Standort: ' + locName(r.locationId) + ' (fest; für anderes Gerät neuen Eintrag anlegen)'), input('Hersteller', r.manufacturer, v => r.manufacturer = v), input('Modell', r.model, v => r.model = v), select('Standard-Gewichtsbezugsart', r.basis, optsBasis(), v => r.basis = v, false), r.archived?p('Historisches Gerät: '+(r.archiveReason||'Für neue Trainings ausgeblendet.'),'warning'):null,r.catalogNote?p(r.catalogNote):null,r.targetGroup?p('Coach-Gruppe: '+r.targetGroup+' · nur für Vorgaben, nicht für Historie.'):null,note('Gerätenotizen', r.note, v => r.note = v), p('Zugeordnete Übungen'), ...data.exercises.map(x => el('label', {}, div('row', el('input', { type: 'checkbox', checked: r.exerciseIds.includes(x.id), onchange: e => { if (e.target.checked)
                 r.exerciseIds.push(x.id);
             else
-                r.exerciseIds = r.exerciseIds.filter(v => v !== x.id); } }), x.name)))]), master('scales', 'Waagen', r => [named(r)]), card(h('Installation auf dem iPhone'), p('In Safari die HTTPS-Adresse öffnen, Teilen → Zum Home-Bildschirm → Als Web-App öffnen (falls angezeigt). Anschließend die App über das neue Symbol starten und warten, bis das Offline-Paket eingerichtet ist.'), p('Bei Wechsel von Safari zur Home-Bildschirm-App: Backup in Safari exportieren, in der installierten App importieren. Danach ausschließlich diese App verwenden.')), p('TrainingLog · Version 2.0 · Ohne Konto, Tracking oder Cloud.')]; }
+                r.exerciseIds = r.exerciseIds.filter(v => v !== x.id); } }), x.name)))]), master('scales', 'Waagen', r => [named(r)]), card(h('Installation auf dem iPhone'), p('In Safari die HTTPS-Adresse öffnen, Teilen → Zum Home-Bildschirm → Als Web-App öffnen (falls angezeigt). Anschließend die App über das neue Symbol starten und warten, bis das Offline-Paket eingerichtet ist.'), p('Bei Wechsel von Safari zur Home-Bildschirm-App: Backup in Safari exportieren, in der installierten App importieren. Danach ausschließlich diese App verwenden.')), p('TrainingLog · Version 2.1 · Ohne Konto, Tracking oder Cloud.')]; }
 async function acquireWriter() { if (!navigator.locks)
     return true; return new Promise((resolve, reject) => { navigator.locks.request('traininglog-writer', { ifAvailable: true }, lock => { resolve(!!lock); return lock ? new Promise(() => { }) : undefined; }).catch(reject); }); }
 async function init() { try {
@@ -976,19 +1042,20 @@ function splitHome(plan){
   if(!confirm('Ruhetag wieder öffnen? Die Planänderungen bleiben erhalten.'))return;
   action(async()=>{const copy=M.clone(plan);delete copy.rests[t.id];await DB.putMany(db,[['plans',copy]]);Object.assign(plan,copy);prepared=null;render()});
  }
- const counts=t=>{const items=lookup('templates',t.id).items;return items.length+' Übungen · '+items.reduce((n,x)=>n+x.sets.length,0)+' Sätze'};
+ const counts=t=>{const items=lookup('templates',t.id).items;return exercisesText(items.length)+' · '+items.reduce((n,x)=>n+x.sets.length,0)+' Sätze'};
  const featured=a||next,n=days.filter(t=>t.actual).length;
  return [div('date-line',new Date().toLocaleDateString('de-DE',{weekday:'long',day:'numeric',month:'long'})),el('h1',{},'Heute'),
   div('card hero',div('eyebrow',a?'IM TRAINING':next?'ALS NÄCHSTES':'SPLIT BEENDET'),h(featured?.name||plan.name),
-   a?p('Begonnen · '+shortDate(a.date)+' · '+a.items.length+' Übungen · '+a.items.reduce((n,x)=>n+M.groups(x).length,0)+' Sätze'):next?p('Soll · '+shortDate(next.due)+(next.restDay?'':' · '+counts(next))):null,
+   a?p('Begonnen · '+shortDate(a.date)+' · '+exercisesText(a.items.length)+' · '+a.items.reduce((n,x)=>n+M.groups(x).length,0)+' Sätze'):next?p('Soll · '+shortDate(next.due)+(next.restDay?'':' · '+counts(next))):null,
    coachText(a?.planSnapshot.hint||next?.hint),coachText(plan.hint),
    el('progress',{value:n,max:days.length}),p(n+' / '+days.length+' Tage · '+days.filter(t=>t.session?.state==='done').length+' Trainings abgeschlossen'),
    !a&&next&&!data.locations.length?button('Standort anlegen',()=>changeTab('Einstellungen'),'full'):null,!a&&next&&data.locations.length?select('Trainingsstandort',location,byName('locations'),v=>{location=v;const prefs=data.settings[0];prefs.lastLocationId=v;persist('settings',prefs)}):null,
    a?button('Training fortsetzen',()=>openSession(a),'primary full'):next?button(next.restDay?'Ruhetag bestätigen':'Training starten',()=>take(next),'primary full'):button('Zum Bericht',()=>changeTab('Bericht'),'primary full')),
   healthHome(),h(plan.name+' · '+plan.revision),p('Soll-Start '+displayDate(plan.from)+' · Ist-Start '+(start?displayDate(start):'offen')),
-  ...days.map(t=>div('card day'+(next===t?' upcoming':''),div('row between',h(t.name),el('small',{},next===t?'Als Nächstes':t.state)),p('Soll '+shortDate(t.due)+' · Ist '+shortDate(t.actual)+(t.due!==t.date?' · zuvor '+shortDate(t.date):'')),
+  ...days.map(t=>{const state=t.session?.state||(t.actual?'done':next===t?'next':'open');
+   return div('card day unit-'+state,div('row between',h(t.name),unitState(state)),p('Soll '+shortDate(t.due)+' · Ist '+shortDate(t.actual)+(t.due!==t.date?' · zuvor '+shortDate(t.date):'')),
    t.restDay?null:el('small',{},counts(t)),!t.actual&&!a&&next!==t?button(t.restDay?'Ruhetag eintragen':'Stattdessen starten',()=>take(t),'full'):null,
-   t.actual&&t.restDay?button('Zurücknehmen',()=>undo(t),'link'):t.session?button('Öffnen',()=>openSession(t.session),'link'):!t.restDay&&!a?button('Auslassen',()=>take(t,true),'link'):null)),
+   t.actual&&t.restDay?button('Zurücknehmen',()=>undo(t),'link'):t.session?button('Öffnen',()=>openSession(t.session),'link'):!t.restDay&&!a?button('Auslassen',()=>take(t,true),'link'):null)}),
   button('Notizen & Regeneration  ›',()=>{selectedDay=M.day();changeTab('Zusatzinformationen')},'full')];
 }
 function retentionCard(prefs){
