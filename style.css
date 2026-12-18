@@ -145,3 +145,45 @@ details>summary{overflow-wrap:anywhere}
 #toast{bottom:calc(85px + env(safe-area-inset-bottom))}
 @media(max-width:365px){main{padding-inline:10px}.dashboard{padding-inline:9px}.metric small{font-size:10px}nav button{font-size:9px;letter-spacing:-.4px}.card{padding:12px}}
 @media(prefers-reduced-transparency:reduce),(prefers-contrast:more){nav{background:#181b22;backdrop-filter:none;-webkit-backdrop-filter:none} :root{--muted:#d0d5df}}
+
+/* TrainingLog 2.0 – Ultra Violet */
+:root{--bg:#000;--panel:#19181e;--line:#393640;--blue:#c5b4ff;--accent:#b69dff;--muted:#bcb8c8;--text:#f7f5fc}
+body{background:radial-gradient(ellipse 96% 320px at 15% 0%,#28173e85,transparent),#000;background-repeat:no-repeat;overflow-wrap:anywhere}
+header .brand span,.eyebrow,.delta,.day small,button.link{color:var(--blue)}
+.card,.exercise-card{background:linear-gradient(155deg,#201f25,#16151a);border:1px solid #ffffff0f;border-radius:22px}
+.hero,.dashboard{background:radial-gradient(ellipse at 108% -12%,#694db585,transparent 65%),linear-gradient(145deg,#262131,#18171d);border-color:#b17dff38}
+.hero h2{font-size:1.75rem;letter-spacing:-.03em;margin:8px 0}
+.hero progress{width:100%;height:6px;accent-color:#b69dff}
+progress, .bar progress{accent-color:#b69dff}
+progress::-webkit-progress-value{background:#b69dff}
+button.primary{color:#160827;background:linear-gradient(115deg,#c6b3ff,#ac91fb);border:none;min-height:50px;font-weight:720}
+button.primary:active{background:#dcc7ff}
+nav button[aria-current=page]{color:#d5c7ff;background:#8665db45}
+nav{background:#19171ef5;border-color:#ffffff21}
+.week-day.today{background:#ceb4ff;color:#160827}
+.today small{color:#3e255f}
+.units{grid-template-columns:minmax(0,1fr)}
+button.unit:nth-child(n){--dot:#b891ff}
+.day{padding-block:14px}
+.day h2,.day p{margin:3px 0}
+.day .row,.pausebar{flex-wrap:wrap}
+.upcoming{border-color:#8868df;background:#261b39}
+input,textarea,select{font-size:max(16px,1rem);min-width:0;max-width:100%}
+button,summary{min-height:44px}
+:focus-visible,input:focus,textarea:focus,select:focus{outline:2px solid #d5c7ff;outline-offset:2px}
+.green,.exercise-card[data-state=complete] summary .mark{color:#77e9b0}
+.exercise-card[data-state=complete]{border-color:#438565;background:#11291e}
+input.linked{color:#cfb2ff;background:#2e243e}
+.pausebar:not([hidden]){display:flex;position:sticky;top:env(safe-area-inset-top);z-index:5;align-items:center;justify-content:space-between;background:#2b2041fa;border:1px solid #bb95ff6b;padding:6px 9px;border-radius:18px;gap:4px;color:#dfcfff}
+.pausebar button{font-size:.875rem;padding:6px 9px;background:#423456}
+.diff,.hint{white-space:pre-wrap}
+.delta{font-size:.85rem}
+.delta:empty{display:none}
+.triple.numeric{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.numeric-field input{padding-inline:3px;text-align:center;font-size:1.125rem}
+@media(max-width:370px){.exercise-card,.set-row{padding-inline:8px}.numeric .wheel-trigger{font-size:.76rem;padding-inline:0}.row.between{flex-wrap:wrap}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
+.week-day.today,.primary{box-shadow:inset 0 1px 0 #ffffff35}
+.hero .eyebrow,.hero .hint,.hero p{color:#e1dbf2}
+input.linked:focus{color:white}
+.exercise-card[data-state=complete] .exercise-mark{color:#77e9b0}

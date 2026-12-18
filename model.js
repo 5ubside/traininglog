@@ -1,4 +1,4 @@
-export const VERSION = 5;
+export const VERSION = 6;
 export const STORES = ['plans', 'templates', 'exercises', 'locations', 'devices', 'sessions', 'scales', 'weights', 'notes', 'settings'];
 export const TYPES = { 'total': 'Gesamtgewicht', 'side': 'Gewicht je Seite', 'dumbbell': 'Gewicht je Kurzhantel', 'machine': 'Gerätegewicht', 'stack': 'Steckgewicht', 'none': 'Nicht zutreffend', 'unknown': 'Nicht angegeben' };
 export const UNITS = ['Push A', 'Pull A', 'Legs A', 'Push B', 'Pull B', 'Legs B'];
@@ -122,9 +122,9 @@ export function snapshot(t, data, locationId = null, reuse = true) {
         return { id: id(), plannedItemId: p.id, exerciseId: p.exerciseId, name: p.label || data.exercises.find(e => e.id === p.exerciseId)?.name || 'Übung',
             deviceId: dev?.id ?? null, deviceName: dev?.name ?? '', locationId: loc, locationName: data.locations.find(l => l.id === loc)?.name || '',
             basis, hint: p.hint || '', rest: p.rest || '', plannedDevice: p.deviceLabel || data.devices.find(d => d.id === p.deviceId)?.name || '', plannedBasis: p.basis, note: '', skipped: false,
-            sets: p.sets.map(t => set(t, basis, 'planned')) };
+            mode:p.mode||'normal',pause:p.pause, sets: expand(p.sets,p.mode,basis) };
     });
-    return { id: id(), templateId: t.id, name: t.name, date: day(), created: now(), updated: now(), state: 'active', locationId, locationName: data.locations.find(l => l.id === locationId)?.name || '', note: '', cursor: 0,
+    return { ...(t.occurrence?{occurrenceKey:t.lineage||t.id}:{}),id: id(), templateId: t.id, name: t.name, date: day(), created: now(), updated: now(), state: 'active', locationId, locationName: data.locations.find(l => l.id === locationId)?.name || '', note: '', cursor: 0,
         planSnapshot: { templateId: t.id, name: t.name, weekId: t.weekId || null, hint: t.hint || '', items: t.items.map(p => ({ ...clone(p), name: p.label || data.exercises.find(e => e.id === p.exerciseId)?.name || 'Übung', deviceName: data.devices.find(d => d.id === p.deviceId)?.name || '', locationName: data.locations.find(l => l.id === p.locationId)?.name || '' })) }, items };
 }
 // Session-local deviations are append-only audit entries. The imported template and snapshot never change.
@@ -138,6 +138,7 @@ const actualPlan=(s,x)=>{
     return p?.exerciseId===x.exerciseId?p:{exerciseId:x.exerciseId,basis:x.basis,deviceId:null,deviceLabel:''};
 };
 function setOpenDevice(x,d){
+    if(x.deviceId!==d?.id)unlink(x);
     x.deviceId=d?.id??null;x.deviceName=d?.name??'';
     if(d){x.basis=d.basis;x.sets.forEach(v=>v.basis=d.basis);}
 }
@@ -188,7 +189,7 @@ export function correctSessionLocation(s,locationId,data,{confirmed=false}={}){
     for(const x of s.items){
         const d=data.devices.find(d=>d.id===x.deviceId&&d.locationId===loc.id);
         x.locationId=loc.id;x.locationName=loc.name;
-        if(!d){x.deviceId=null;x.deviceName='';x.deviceOptOut=false;}
+        if(!d){unlink(x);x.deviceId=null;x.deviceName='';x.deviceOptOut=false;}
         // Preserve recorded and skipped sets, including their original weight basis.
     }
     s.updated=now();
@@ -251,7 +252,7 @@ export function changeDevice(s,i,d,{reason=null,note='',correction=false,devices
     if(required)validateReason(reason,note);
     if(hasWork(x)&&!correction)i=splitPending(s,i);
     x=s.items[i];
-    x.deviceId=d?.id??null;x.deviceName=d?.name??'';x.deviceOptOut=!d;
+    unlink(x);x.deviceId=d?.id??null;x.deviceName=d?.name??'';x.deviceOptOut=!d;
     if(d){x.basis=d.basis;x.sets.forEach(v=>{if(!correction||(!v.skipped&&status(v,v.basis)==='Geplant / nicht dokumentiert'))v.basis=d.basis;});}
     if(required)appendDeviation(s,x,correction?'correction':'device',before,equipmentLabel(x),reason,note);
     return i;
@@ -263,7 +264,7 @@ export function substituteExercise(s,i,e,{reason,note=''}={}) {
     const before=x.name+(x.deviceName?' ('+x.deviceName+')':'');
     if(hasWork(x))i=splitPending(s,i);
     x=s.items[i];const p=planItem(s,x);
-    x.exerciseId=e.id;x.name=e.name;x.deviceId=null;x.deviceName='';x.deviceOptOut=false;x.basis='unknown';x.skipped=false;
+    unlink(x);x.exerciseId=e.id;x.name=e.name;x.deviceId=null;x.deviceName='';x.deviceOptOut=false;x.basis='unknown';x.skipped=false;
     x.hint=p?.exerciseId===e.id?p.hint||'':'';x.rest=p?.exerciseId===e.id?p.rest||'':'';
     x.sets.forEach(v=>v.basis='unknown');
     appendDeviation(s,x,'exercise',before,e.name,reason,note);
@@ -307,6 +308,7 @@ export function wheelParts(kind,actual,suggestion=null) {
 }
 export function exerciseState(x) {
     if (x.skipped || (x.sets.length && x.sets.every(v => v.skipped))) return 'skipped';
+    if(x.sets.some(v=>v.side)&&groups(x).some(g=>g.length!==2))return 'started';
     if (x.sets.length && x.sets.every(v => v.skipped || status(v,v.basis) === 'Dokumentiert')) return x.sets.some(v => v.skipped) ? 'partial' : 'complete';
     return x.sets.some(v => v.skipped || status(v,v.basis) !== 'Geplant / nicht dokumentiert') ? 'started' : 'open';
 }
@@ -339,7 +341,7 @@ export function reportIssues(data, from, to) {
                 if (v.basis === 'unknown' && !groupUnknown) missing.push('basis');
                 if (missing.length) {
                     const labels = {weight:'kg',reps:'Wdh.',rir:'RIR',basis:'Gewichtsbezugsart'};
-                    add(s,i,j,x.name + ' · Satz ' + (j+1) + ': ' + missing.map(k => labels[k]).join(', ') + ' fehlt / prüfen',missing[0]);
+                    add(s,i,j,x.name + ' · Satz ' + setName(v,j) + ': ' + missing.map(k => labels[k]).join(', ') + ' fehlt / prüfen',missing[0]);
                 }
             });
         });
@@ -368,17 +370,28 @@ function* sessionReferences(s){
         }
     }
 }
+export function referenceIndex(sessions){
+ const map=new Map();
+ for(const s of sessions.filter(s=>s.state==='done').sort(newestFirst)){
+  if(!map.has(s.locationId))map.set(s.locationId,[]);
+  map.get(s.locationId).push(s);
+ }
+ return map;
+}
 export function reference(sessions,current,ex,index,compact=[]){
     const basis=ex.sets[index]?.basis??ex.basis;
     if(!ex.deviceId||!ex.locationId||basis==='unknown')return null;
     const key=refKey({...ex,basis,setIndex:index});
     const before=r=>r.date<current.date||r.date===current.date&&r.created<current.created;
-    const cached=compact.find(r=>r.sessionId!==current.id&&before(r)&&refKey(r)===key)??null;
-    const ordered=sessions.filter(s=>s.id!==current.id&&s.state==='done'&&before(s)&&s.locationId===ex.locationId).sort(newestFirst);
+    const cached=ex.sets[index]?.side?null:compact.find(r=>r.sessionId!==current.id&&before(r)&&refKey(r)===key)??null;
+    const ordered=sessions instanceof Map?sessions.get(ex.locationId)||[]:sessions.filter(s=>s.state==='done'&&s.locationId===ex.locationId).sort(newestFirst);
     for(const s of ordered){
+        if(s.id===current.id||!before(s))continue;
         for(const x of s.items){
             if(x.skipped||x.exerciseId!==ex.exerciseId||x.deviceId!==ex.deviceId||x.locationId!==ex.locationId)continue;
-            const v=x.sets[index];
+            if((x.mode||'normal')!==(ex.mode||'normal'))continue;
+            const y=ex.sets[index],v=y?.side?x.sets.find(z=>z.side===y.side&&z.pair===y.pair):x.sets[index];
+            if(v?.side!==y?.side)continue;
             if(v&&!v.skipped&&(v.basis??x.basis)===basis&&[v.weight,v.reps,v.rir].some(n=>n!=null)){
                 const found={date:s.date,created:s.created,sessionId:s.id,...v};
                 return cached&&newestFirst(cached,found)<0?cached:found;
@@ -497,7 +510,7 @@ const targetWeight = v => nonneg(v) || canonical(v, parseTargetWeight);
 const validDate = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v)) && new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v;
 export function validateBackup(b) {
     const fail = m => { throw new Error('Ungültiges Backup: ' + m); };
-    if (!b || b.format !== 'TrainingLog' || ![1, 2, 3, 4, VERSION].includes(b.version) || !text(b.exportedAt) || !b.data)
+    if (!b || b.format !== 'TrainingLog' || ![1, 2, 3, 4, 5, VERSION].includes(b.version) || !text(b.exportedAt) || !b.data)
         fail('Format oder Schema-Version');
     const d = b.data;
     const legacy = b.version === 1;
@@ -526,7 +539,10 @@ export function validateBackup(b) {
     } };
     const archiveText = (r,k) => {if(r[k]!=null) check(text(r[k]),k);};
     const tar = t => { check(t && text(t.id) && t.id && optional(t.weight, legacy ? nonneg : targetWeight) && text(t.reps) && text(t.rir), 'Zielwerte'); };
-    const planned = p => { rel('exercises', p.exerciseId); rel('locations', p.locationId, true); rel('devices', p.deviceId, true); if (p.deviceId)
+    const planned = p => {
+        check(Object.hasOwn(modes,p.mode??'normal')&&(p.pause==null||int(p.pause)&&p.pause>0&&p.pause<=3600),'Ausführung und Pause');
+        for(const t of p.sets||[])for(const side of ['left','right'])if(t[side])tar(t[side]);
+        rel('exercises', p.exerciseId); rel('locations', p.locationId, true); rel('devices', p.deviceId, true); if (p.deviceId)
         check(maps.devices.get(p.deviceId).locationId === p.locationId, 'Plangerätestandort'); basis(p.basis); fields(p, ['hint']); for(const k of ['label','deviceLabel','rest'])archiveText(p,k); ids(p.sets); p.sets.forEach(tar); };
     for (const k of ['plans', 'templates', 'exercises', 'locations', 'devices', 'scales'])
         for (const r of d[k])
@@ -654,7 +670,20 @@ export function validateBackup(b) {
             const key=refKey(r);check(!keys.has(key),'Doppelter Vergleichswert');keys.add(key);
         }
     }
-    return Object.fromEntries(STORES.map(k => [k, d[k]]));
+    if(prefs.activePlanId)rel('plans',prefs.activePlanId);
+    for(const k of ['timer','feedback','perSide'])if(prefs[k]!=null)check(typeof prefs[k]==='boolean','Einstellungen');
+    if(prefs.pause!=null)check(int(prefs.pause)&&prefs.pause>0&&prefs.pause<=3600,'Pausenlänge');
+    for(const x of d.plans.filter(v=>v.id.startsWith('split:'))){
+        check(Array.isArray(x.order)&&Array.isArray(x.templates)&&text(x.importedAt)&&text(x.hint),'Planversion');
+        ids(x.templates);
+        for(const t of x.templates){name(t);ids(t.items);t.items.forEach(planned)}
+    }
+    for(const device of d.devices)if(device.adjustments){
+        check(typeof device.adjustments==='object'&&!Array.isArray(device.adjustments),'Geräteregister');
+        for(const settings of Object.values(device.adjustments))check(settings&&typeof settings==='object'&&Object.entries(settings).every(([k,v])=>['Sitzhöhe','Lehne','Griff','Bewegungsbegrenzung','Gerätenotiz'].includes(k)&&text(v)),'Geräteeinstellungen');
+    }
+    validateSplit(d,maps,check,validDate,tar);
+    return {...d,settings:[prefs.retention?{...prefs,retention:false}:prefs]};
 }
 export function noteDates(data) {
     return [...new Set([
@@ -665,7 +694,7 @@ export function noteDates(data) {
 }
 export function backup(data) { return { format: 'TrainingLog', version: VERSION, exportedAt: now(), data: clone(data) }; }
 export function report(data, from, to) { if (!from || !to || from > to)
-    return 'Bitte einen gültigen Zeitraum auswählen.'; const inRange = r => r.date >= from && r.date <= to; const prefs=data.settings[0]; const measurements=(prefs.healthMeasurements??[]).filter(s=>s.readings.some(hasHealthReading)); const waists=prefs.waistMeasurements??[]; const dates = [...new Set([...data.sessions, ...data.weights, ...data.notes,...measurements,...waists].filter(inRange).map(r => r.date))].sort(); let out = ['TRAININGSBERICHT', `Zeitraum: ${dateDE(from)} – ${dateDE(to)}`]; const goals = t => `${fmt(t.weight)}${t.weight != null ? ' kg' : ''} | ${t.reps || 'Nicht eingetragen'} Wdh. | ${t.rir || 'Nicht eingetragen'} RIR`; for (const date of dates) {
+    return 'Bitte einen gültigen Zeitraum auswählen.'; const inRange = r => r.date >= from && r.date <= to; const prefs=data.settings[0]; const measurements=(prefs.healthMeasurements??[]).filter(s=>s.readings.some(hasHealthReading)); const waists=prefs.waistMeasurements??[]; const dates = [...new Set([...data.sessions, ...data.weights, ...data.notes,...measurements,...waists].filter(inRange).map(r => r.date))].sort(); let out = ['TRAININGSBERICHT', `Zeitraum: ${dateDE(from)} – ${dateDE(to)}`]; const refIndex=referenceIndex(data.sessions);out.push(...overview(data,from,to)); const goals = t => `${fmt(t.weight)}${t.weight != null ? ' kg' : ''} | ${t.reps || 'Nicht eingetragen'} Wdh. | ${t.rir || 'Nicht eingetragen'} RIR`; for (const date of dates) {
     out.push('', dateDE(date));
     for (const w of data.weights.filter(w => w.date === date)) {
         out.push(`Morgengewicht: ${fmt(w.weight)} kg | Waage: ${w.scaleName || 'Nicht angegeben'}${w.note ? ' | Notiz: ' + w.note : ''}`);
@@ -686,6 +715,7 @@ export function report(data, from, to) { if (!from || !to || from > to)
             for(const x of s.items.filter(x=>x.note))out.push('Übungsnotiz ('+x.name+'): '+x.note);
             continue;
         }
+        if(s.feedback)out.push('Rückmeldung · '+s.feedback);
         if (s.planSnapshot.hint) out.push('Coach-Hinweise: ' + s.planSnapshot.hint);
         if(s.deviations?.length){
             out.push('Planabweichungen (in zeitlicher Reihenfolge):');
@@ -695,6 +725,7 @@ export function report(data, from, to) { if (!from || !to || from > to)
         }
         for (const x of s.items) {
             out.push(`\nÜbung: ${x.name}${x.skipped ? ' (übersprungen)' : ''}`, `Gerät: ${x.deviceName || 'Nicht angegeben'} | Standort: ${x.locationName || 'Nicht angegeben'} | ${TYPES[x.basis]}`);
+            if(x.mode&&x.mode!=='normal'||planItem(s,x)?.mode&&planItem(s,x).mode!==x.mode)out.push('Ausführung · '+modes[x.mode]+' · geplant '+modes[planItem(s,x)?.mode||'normal']);
             if (x.hint)
                 out.push('Planhinweis: ' + x.hint);
             if (x.rest) out.push('Satzpause: ' + x.rest);
@@ -703,7 +734,7 @@ export function report(data, from, to) { if (!from || !to || from > to)
             if (x.plannedDevice || x.plannedBasis) out.push('Ursprüngliche Vorgabe bezogen auf: ' + (x.plannedDevice || planned?.name || x.name) + ' | ' + TYPES[x.plannedBasis ?? x.basis]);
             const scope=targetScope(s,x,x.basis,data.devices);
             if(scope!=='exact')out.push(targetLabel(scope)+(scope==='equivalent'?' (keine Gleichsetzung der Trainingshistorie)':''));
-            x.sets.forEach((v, i) => { out.push(`Satz ${i + 1}${v.origin === 'extra' ? ' (Zusatzsatz)' : ''} – ${x.skipped ? 'Übung übersprungen; ' : ''}${status(v, v.basis)}${v.basis !== x.basis ? ' | ' + TYPES[v.basis] : ''} | ${targetApplies(s,x,v.basis,data.devices)?targetLabel(targetScope(s,x,v.basis,data.devices)):'Ursprüngliche Vorgabe (nicht übertragen)'}: ${goals(v.target)}`, `  Tatsächlich: ${v.weight == null && v.basis === 'none' ? 'Nicht zutreffend' : fmt(v.weight) + (v.weight != null ? ' kg' : '')} | ${fmt(v.reps)} Wdh. | ${fmt(v.rir)} RIR`); });
+            x.sets.forEach((v, i) => { out.push(`Satz ${setName(v,i)}${v.origin === 'extra' ? ' (Zusatzsatz)' : ''} – ${x.skipped ? 'Übung übersprungen; ' : ''}${status(v, v.basis)}${v.basis !== x.basis ? ' | ' + TYPES[v.basis] : ''} | ${targetApplies(s,x,v.basis,data.devices)?targetLabel(targetScope(s,x,v.basis,data.devices)):'Ursprüngliche Vorgabe (nicht übertragen)'}: ${goals(v.target)}`, `  Tatsächlich: ${v.weight == null && v.basis === 'none' ? 'Nicht zutreffend' : fmt(v.weight) + (v.weight != null ? ' kg' : '')} | ${fmt(v.reps)} Wdh. | ${fmt(v.rir)} RIR`); if(v.target.hint)out.push(v.target.hint);if(v.target.pause)out.push('Pause '+v.target.pause+' s');const diff=difference(v,reference(refIndex,s,x,i,prefs.references));if(diff)out.push(diff); });
             if (x.note)
                 out.push('Übungsnotiz: ' + x.note);
         }
@@ -715,14 +746,6 @@ export function report(data, from, to) { if (!from || !to || from > to)
             out.push('Zusatzinformationen / Tagesnotiz: ' + n.text);
 }
 const summaries=healthWeeklySummaries(data,from,to);
-if(summaries.length){
-    out.push('\nWOCHENDURCHSCHNITTE (nur dokumentierte Werte; n = Anzahl vollständiger Messwerte)');
-    for(const w of summaries){
-        const a=w.week<from?from:w.week,b=weekEnd(w.week)>to?to:weekEnd(w.week);
-        out.push(dateDE(a)+' – '+dateDE(b),...summaryLines(data,w));
-        if(a===w.week&&b===weekEnd(w.week))out.push(...compareWeeks(data,w));
-    }
-}
 if(healthArchiveOverlap(data,from,to))out.push('Hinweis: Für angeschnittene archivierte Kalenderwochen können keine exakten Teilzeitraum-Durchschnitte berechnet werden.');
 if(!dates.length&&!summaries.length)out.push('Keine Einträge im Zeitraum.');
 out.push('\nENDE DES TRAININGSBERICHTS'); return out.join('\n'); }
@@ -743,4 +766,167 @@ export function compareWeeks(data,row,rows=healthWeeklySummaries(data)){
     const waist=week=>data.settings[0].waistMeasurements?.find(w=>weekStart(w.date)===week)?.cm;
     if(waist(row.week)&&waist(prev))out.push('Zur Vorwoche · Bauchumfang '+delta(waist(row.week)-waist(prev))+' cm');
     return out;
+}
+
+export const modes={normal:'Beidseitig',arm:'Einarmig',leg:'Einbeinig'};
+export const setName=(v,j)=>v.side?v.pair+' · '+(v.side==='left'?'Links':'Rechts'):String(j+1);
+export function expand(goals,mode,basis,origin='planned',offset=0){
+ return goals.flatMap((t,i)=>!mode||mode==='normal'?[set(t,basis,origin)]:
+ ['left','right'].map(side=>({...set({...t,...t[side]},basis,origin),side,pair:i+1+offset})));
+}
+export const complete=v=>status(v,v.basis)==='Dokumentiert';
+export function groups(x){
+ const pairs=new Map();
+ for(const v of x.sets){const k=v.pair??v.id;if(!pairs.has(k))pairs.set(k,[]);pairs.get(k).push(v)}
+ return [...pairs.values()];
+}
+export const groupDone=g=>g.length===(g[0].side?2:1)&&g.every(complete);
+export function unlink(x){delete x.sourceWeight;for(const v of x.sets)delete v.linked}
+export function displayed(x,v){return v.linked&&v.basis!=='none'?x.sets.find(a=>a.id===x.sourceWeight&&a.basis===v.basis)?.raw.weight??'':v.raw.weight??(v.weight==null?'':fmt(v.weight))}
+export function linkWeights(x){
+ const a=x.sets.find(v=>v.id===x.sourceWeight);
+ if(!a||a.basis==='none')return;
+ for(const v of x.sets){
+  if(v===a||v.manual||v.skipped||v.basis!==a.basis||v.weight!=null)continue;
+  if(v.reps==null&&v.rir==null&&!v.raw.weight)v.linked=true;
+ }
+}
+// A linked suggestion is rendered without creating performance. Freeze on first input.
+export function record(s,x,v,k,raw,r,prefs,at=Date.now()){
+ const before=complete(v);if(before)v.completedOnce=true;
+ if(k==='weight'){
+  v.manual=true;delete v.linked;
+  if(!x.sourceWeight&&groups(x)[0].includes(v)&&r.value!=null&&v.basis!=='none')x.sourceWeight=v.id;
+ }else if(v.linked&&r.value!=null){
+  const w=displayed(x,v),parsed=parseActual('weight',w);
+  if(parsed.value!=null){v.raw.weight=w;v.weight=parsed.value;v.copied=true}
+  delete v.linked;
+ }
+ v.raw[k]=raw;v[k]=r.value;v.skipped=false;x.skipped=false;
+ if(k==='weight'&&v.id===x.sourceWeight)linkWeights(x);
+ if(!before&&complete(v)&&!v.completedOnce){
+  v.completedOnce=true;
+  const group=groups(x).find(g=>g.includes(v));
+  if(s.state==='active'&&prefs.timer!==false&&(prefs.perSide||groupDone(group))){
+   const legacy=/^(\d+)\s*(min|s|sek)\.?$/i.exec(x.rest?.trim()||'');
+   const seconds=v.target.pause||x.pause||(legacy&&+legacy[1]*(legacy[2].toLowerCase()==='min'?60:1))||prefs.pause||90;
+   s.until=at+seconds*1000;
+  }
+ }
+}
+export function timeline(plan,sessions){
+ const byId=sessions instanceof Map?sessions:new Map(sessions.filter(s=>s.occurrenceKey).map(s=>[s.occurrenceKey,s]));
+ return plan.order.map(id=>{
+  const t=plan.templates.find(t=>t.id===id),s=byId.get(t.lineage||id);
+  return {...t,due:plan.dates[id],actual:s?.date||plan.rests[id],session:s,state:s?sessionLabel(s):plan.rests[id]?'Bestätigt':'Offen'};
+ });
+}
+export function decide(plan,sessions,id,date,choice,note=''){
+ const rows=timeline(plan,sessions),t=rows.find(t=>t.id===id),next=rows.find(t=>!t.actual);
+ if(!validDate(date)||!t||t.actual||!next)throw Error('Eintrag bereits bearbeitet.');
+ const moved=next.id!==id,copy=clone(plan);
+ if(moved||t.due!==date||choice==='skip'){
+  if(!note.trim())throw Error('Bitte die Abweichung begründen.');
+  if(moved&&!['swap','keep','skip'].includes(choice))throw Error('Bitte Folge auswählen.');
+  const i=copy.order.indexOf(next.id),j=copy.order.indexOf(id);
+  if(moved&&choice==='swap'){
+   copy.order[i]=id;copy.order[j]=next.id;copy.dates[next.id]=t.due;copy.dates[id]=next.due;
+  }else if(moved){copy.order.splice(j,1);copy.order.splice(i,0,id)}
+  copy.changes.push({id,date,choice,note,expected:next.id,from:t.due,to:next.due});
+ }
+ if(t.restDay)copy.rests[id]=date;
+ return copy;
+}
+function validateSplit(d,maps,check,date,tar){
+ const seen=new Set();
+ for(const p of d.plans.filter(p=>p.order)){
+  check(Array.isArray(p.order)&&new Set(p.order).size===p.templates.length&&p.order.length===p.templates.length&&Array.isArray(p.changes)&&p.rests&&p.dates&&typeof p.revision==='string','Planfolge');
+  check(Array.isArray(p.templates)&&p.templates.length===p.order.length&&new Set(p.templates.map(t=>t.id)).size===p.order.length&&date(p.from)&&date(p.to)&&typeof p.keyId==='string','Version');
+  for(const t of p.templates){
+   const orig=maps.templates.get(t.id),root=maps.templates.get(t.lineage||t.id);
+   check(root&&root.occurrence===t.occurrence&&orig?.occurrence===t.occurrence&&orig?.lineage===t.lineage&&maps.plans.get(root.planId)?.keyId===p.keyId,'Vorkommens-ID');
+   check(p.order.includes(t.id)&&maps.templates.get(t.id)?.planId===p.id&&date(t.date)&&date(p.dates[t.id])&&(!p.rests[t.id]||t.restDay&&date(p.rests[t.id])),'Plantag');
+   for(const a of t.items)for(const v of a.sets)for(const k of ['left','right'])if(v[k])tar(v[k]);
+  }
+  for(const c of p.changes)check(p.order.includes(c.id)&&date(c.date)&&typeof c.note==='string'&&c.note.trim(),'Planabweichung');
+ }
+ for(const s of d.sessions){
+  if(s.until!=null)check(Number.isSafeInteger(s.until),'Timer');
+  if(s.feedback!=null)check(typeof s.feedback==='string','Rückmeldung');
+  if(s.occurrenceKey){check(!seen.has(s.occurrenceKey)&&maps.templates.get(s.occurrenceKey)?.occurrence&&s.occurrenceKey===(maps.templates.get(s.planSnapshot.templateId)?.lineage||s.planSnapshot.templateId),'Vorkommen');seen.add(s.occurrenceKey)}
+  for(const x of s.items){
+   check(Object.hasOwn(modes,x.mode??'normal'),'Ausführung');
+   const keys=new Set();
+   for(const v of x.sets){
+    check((x.mode||'normal')==='normal'?!v.side:!!v.side,'Ausführungsseite');
+    if(v.side){const k=v.pair+v.side;check(['left','right'].includes(v.side)&&Number.isSafeInteger(v.pair)&&v.pair>0&&!keys.has(k),'Seite');keys.add(k)}
+    if(v.linked)check(v.weight===null&&x.sets.some(a=>a.id===x.sourceWeight&&a.basis===v.basis&&a!==v),'Gewichtsübernahme');
+   }
+  }
+ }
+}
+export function difference(v,r){
+ if(!r||!complete(v)||!complete(r))return '';
+ const parts=['weight','reps','rir'].flatMap((k,i)=>{
+  if(typeof v[k]!=='number'||typeof r[k]!=='number')return [];
+  const n=+(v[k]-r[k]).toFixed(3);
+  return [(n>0?'+':'')+fmt(n)+' '+['kg','Wdh.','RIR'][i]];
+ });
+ return 'Zu '+dateDE(r.date)+' · '+parts.join(' / ');
+}
+function sides(sessions){
+ const map=new Map(),lines=[];
+ for(const s of sessions.filter(s=>s.state==='done'))for(const x of s.items){
+  if(x.skipped||!x.deviceId||!x.locationId)continue;
+  for(const g of groups(x)){
+   if(g.length!==2||!groupDone(g))continue;
+   const a=g.find(v=>v.side==='left'),b=g.find(v=>v.side==='right');
+   if(!a||!b||a.weight!==b.weight||a.basis!==b.basis||a.basis==='unknown'||a.rir!==b.rir||typeof a.rir!=='number')continue;
+   const key=JSON.stringify([x.exerciseId,x.locationId,x.deviceId,x.mode,a.basis,a.weight,a.rir]);
+   if(!map.has(key))map.set(key,{x,a,ids:new Set(),values:[]});
+   const obj=map.get(key);obj.ids.add(s.id);obj.values.push(b.reps-a.reps);
+  }
+ }
+ for(const {ids,values,x,a} of map.values()){
+  if(ids.size<2||!values.every(n=>n*values[0]>0))continue;
+  lines.push(x.name+' · '+x.locationName+' · '+x.deviceName+' · '+TYPES[a.basis]+' '+(a.weight==null?'':fmt(a.weight)+' kg')+' · RIR '+a.rir+' · rechts im Mittel '+fmt(+Math.abs(values.reduce((n,v)=>n+v,0)/values.length).toFixed(1))+' Wdh. '+(values[0]>0?'mehr':'weniger')+' in '+ids.size+' Einheiten ('+values.length+' Paare)');
+ }
+ return lines;
+}
+function overview(d,from,to){
+ const inside=v=>v>=from&&v<=to,ss=d.sessions.filter(s=>inside(s.date)),prefs=d.settings[0];
+ const lines=['','ÜBERSICHT · '+ss.filter(s=>s.state==='done').length+' Trainings abgeschlossen · '+ss.filter(s=>s.state==='active').length+' begonnen'];
+ if(from!==weekStart(from)||to!==weekEnd(to)||to>day())lines.push('Teilzeitraum oder laufende Woche');
+ const summaries=healthWeeklySummaries(d,from,to),prior=healthWeeklySummaries(d,range('last',new Date(from+'T12:00:00'))[0],to);
+ for(const row of summaries){
+  lines.push('Woche ab '+dateDE(row.week),...summaryLines(d,row));
+  const waist=prefs.waistMeasurements?.find(w=>inside(w.date)&&weekStart(w.date)===row.week);
+  lines.push('Bauchumfang · '+(waist?fmt(waist.cm)+' cm':'nicht eingetragen'));
+  if(!row.weights.length)lines.push('Kein Morgengewicht im Zeitraum.');
+  if(row.week>=from&&weekEnd(row.week)<=to)lines.push(...compareWeeks(d,row,prior));
+  if(row.vitals.count<12)lines.push('Weniger als zwölf vollständige Messungen.');
+ }
+ if(!summaries.length)lines.push('Keine Wochenmittel verfügbar.');
+ if(!summaries.length&&prefs.waistMeasurements?.some(w=>inside(w.date)))for(const w of prefs.waistMeasurements.filter(w=>inside(w.date)))lines.push('Bauchumfang · '+fmt(w.cm)+' cm',...compareWeeks(d,newWeek(weekStart(w.date)),prior));
+ if(!ss.some(s=>s.state==='done'))lines.push('Keine abgeschlossene Einheit im Zeitraum.');
+ if(prefs.references?.length||prefs.healthWeekArchive?.length||prefs.prunedPlanIds?.length)lines.push('Frühere Bereinigung möglich. Archivwerte ersetzen keine Einzelmessungen.');
+ const byId=new Map(d.sessions.filter(s=>s.occurrenceKey).map(s=>[s.occurrenceKey,s]));
+ const versions=d.plans.filter(p=>p.order);
+ for(const p of versions){
+  const rows=timeline(p,byId);
+  const recent=versions.find(q=>q.keyId===p.keyId&&q.importedAt>p.importedAt);
+  if(recent){
+   if(p.changes.length&&rows.some(t=>inside(t.date)||inside(t.actual)))lines.push(p.name+' · frühere Version '+p.revision,...p.changes.map(c=>dateDE(c.date)+' '+c.note));
+   continue;
+  }
+  if(!rows.some(t=>inside(t.date)||inside(t.actual)||inside(t.due)))continue;
+  const done=rows.filter(t=>t.actual).sort((a,b)=>a.actual.localeCompare(b.actual));
+  lines.push('',p.name+' · Version '+p.revision+' · Soll-Start '+dateDE(p.from)+' · Ist-Start '+dateDE(done[0]?.actual),p.hint||'','Coach-Reihenfolge');
+  for(const t of p.templates)lines.push(dateDE(t.date)+' '+t.name+(t.restDay?' (Ruhe)':''));
+  lines.push('Aktueller Ablauf');
+  for(const t of rows)lines.push(dateDE(t.due)+' '+t.name+' · '+t.state+(t.actual?' am '+dateDE(t.actual):''));
+  lines.push('Ist-Reihenfolge '+(done.map(t=>dateDE(t.actual)+' '+t.name).join(' → ')||'Noch offen'));
+  for(const c of p.changes)lines.push(dateDE(c.date)+' '+({swap:'Termintausch',keep:'Abweichung',skip:'Ausgelassen',correct:'Korrektur'}[c.choice]||'Änderung')+' · '+rows.find(t=>t.id===c.expected)?.name+' → '+rows.find(t=>t.id===c.id)?.name+' · '+c.note);
+ }
+ return [...lines,...sides(ss),'','DETAILS'];
 }

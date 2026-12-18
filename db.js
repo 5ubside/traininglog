@@ -19,7 +19,13 @@ export async function openDB(name = 'TrainingLog') { const r = indexedDB.open(na
         for (const v of data[k])
             s.put(v);
     }
-} // V1 → V2 → V3 → V4 → V5: same stores and indexes; new optional fields, old records unchanged.
+}
+if(e.oldVersion>0 && e.oldVersion<6){
+ const tx=r.transaction, store=tx.objectStore('settings'), all=store.getAll();
+ all.onsuccess=()=>all.result.forEach(v=>store.put({...v,retention:false}));
+}
+r.transaction.objectStore('sessions').createIndex('occurrence','occurrenceKey',{unique:true});
+// V1 → V2 → V3 → V4 → V5: same stores and indexes; new optional fields, old records unchanged.
 }; const db = await req(r); db.onversionchange = () => db.close(); return db; }
 export async function readAll(db) { const t = db.transaction(STORES, 'readonly'), end = done(t); const [data] = await Promise.all([Promise.all(STORES.map(k => req(t.objectStore(k).getAll()))), end]); return Object.fromEntries(STORES.map((k, i) => [k, data[i]])); }
 export async function putMany(db, entries) { const t = db.transaction([...new Set(entries.map(([k]) => k))], 'readwrite'), end = done(t); try {
@@ -70,13 +76,3 @@ export async function resumeSkipped(db,v) {
     return v;
 }
 
-// Keep the compact references and remove only the explicitly planned old records atomically.
-export async function retain(db, plan) {
-    const next=validateBackup({format:'TrainingLog',version:VERSION,exportedAt:new Date().toISOString(),data:plan.next});
-    const t=db.transaction([...new Set(['settings',...plan.deletes.map(([k])=>k)])],'readwrite'),end=done(t);
-    try {
-        t.objectStore('settings').put(next.settings[0]);
-        for(const [k,id] of plan.deletes)t.objectStore(k).delete(id);
-    }catch(e){t.abort();await end.catch(()=>{});throw e;}
-    await end;
-}
