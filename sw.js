@@ -1,5 +1,5 @@
 const PREFIX = 'traininglog-shell:' + self.registration.scope + ':';
-const CACHE = PREFIX + "2.1.2";
+const CACHE = PREFIX + "2.2.0";
 const FILES = ['./', './index.html', './style.css', './ui.js', './model.js', './db.js', './plan-import.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-180.png', './tab0.svg', './tab1.svg', './tab2.svg', './tab3.svg', './tab4.svg'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(url => new Request(url, { cache: 'reload' }))))));
 self.addEventListener('activate', e => e.waitUntil((async () => { for (const k of await caches.keys())

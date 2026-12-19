@@ -243,13 +243,17 @@ function splitPending(s,i) {
     return i+1;
 }
 // Correction is explicit: never silently reassign completed performance to another machine.
-export function changeDevice(s,i,d,{reason=null,note='',correction=false,devices=[]}={}) {
+export function changeDevice(s,i,d,{reason=null,note='',correction=false,discard=false,devices=[]}={}) {
     let x=s.items[i];
     if(!x)throw Error('Übung fehlt.');
     if(d&&d.locationId!==x.locationId)throw Error('Gerät gehört zu einem anderen Standort.');
     if((d?.id??null)===x.deviceId)return i;
     const before=equipmentLabel(x),required=deviceReasonRequired(s,x,d,devices)||hasWork(x);
     if(required)validateReason(reason,note);
+    if(discard){
+        if(!x.sets.some(draftWeight))throw Error('Keine reinen Gewichtseingaben.');
+        for(const v of x.sets.filter(draftWeight))clearEntry(s,x,v);
+    }
     if(hasWork(x)&&!correction)i=splitPending(s,i);
     x=s.items[i];
     unlink(x);x.deviceId=d?.id??null;x.deviceName=d?.name??'';x.deviceOptOut=!d;
@@ -728,7 +732,7 @@ export function report(data, from, to) { if (!from || !to || from > to)
             if(x.mode&&x.mode!=='normal'||planItem(s,x)?.mode&&planItem(s,x).mode!==x.mode)out.push('Satzerfassung · '+modes[x.mode]+' · geplant '+modes[planItem(s,x)?.mode||'normal']);
             if (x.hint)
                 out.push('Planhinweis: ' + x.hint);
-            if (x.rest) out.push('Satzpause: ' + x.rest);
+            if (x.rest||x.pause) out.push('Satzpause: ' + (x.rest||x.pause+' s'));
             const planned=planItem(s,x);
             if (planned&&planned.exerciseId!==x.exerciseId)out.push('Ersatz für: '+planned.name);
             if (x.plannedDevice || x.plannedBasis) out.push('Ursprüngliche Vorgabe bezogen auf: ' + (x.plannedDevice || planned?.name || x.name) + ' | ' + TYPES[x.plannedBasis ?? x.basis]);
@@ -791,9 +795,59 @@ export function linkWeights(x){
   if(v.reps==null&&v.rir==null&&!v.raw.weight)v.linked=true;
  }
 }
+export function parsePause(value){
+ if(typeof value==='number')return Number.isInteger(value)&&value>0&&value<=3600?[value,value]:null;
+ if(typeof value!=='string')return null;
+ const match=/^(\d{1,4}(?:[.,]\d{1,2})?)\s*(min(?:uten?)?|sek(?:unden?)?|s)?\.?\s*(?:(?:[-–—]|bis)\s*(\d{1,4}(?:[.,]\d{1,2})?)\s*(min(?:uten?)?|sek(?:unden?)?|s)?\.?)?$/i.exec(value.trim());
+ if(!match)return null;
+ const sec=(n,u)=>Number(n.replace(',','.'))*(/^m/i.test(u)?60:1);
+ const a=sec(match[1],match[2]||match[4]),b=match[3]?sec(match[3],match[4]||match[2]):a;
+ return Number.isInteger(a)&&Number.isInteger(b)&&a>0&&a<=b&&b<=3600?[a,b]:null;
+}
+export function pauseRange(x,v,prefs){
+ const rest=parsePause(x.rest);
+ const goal=parsePause(v.target.pause)||(rest&&rest[0]!==rest[1]?rest:parsePause(x.pause)||rest);
+ const [min,max]=goal||parsePause(prefs.pause)||[90,90];
+ return {min,max,standard:!goal};
+}
+export function stopRest(s){delete s.until;delete s.restClock}
+export function restState(s,now=Date.now()){
+ const c=s.restClock;
+ if(!c||!s.until)return null;
+ const elapsed=Math.max(0,Math.floor((now-c.start)/1000));
+ return {...c,elapsed,phase:elapsed<c.min?'early':elapsed<=c.max?'ready':'late'};
+}
+export const draftWeight=v=>!v.skipped&&v.reps==null&&v.rir==null&&!v.raw.reps&&!v.raw.rir&&(v.weight!=null||!!v.raw.weight);
+export function clearEntry(s,x,v){
+ if(x.sourceWeight===v.id)unlink(x);
+ if(s.restClock?.ids.includes(v.id))stopRest(s);
+ for(const k of ['manual','linked','copied','completedOnce'])delete v[k];
+ Object.assign(v,{weight:null,reps:null,rir:null,raw:{},skipped:false});
+}
+// Only reunite fragments of the same original plan item and exercise.
+export function siblings(s,x){
+ return s.items.filter(y=>y!==x&&x.plannedItemId&&x.plannedItemId===y.plannedItemId&&x.exerciseId===y.exerciseId&&
+ (x.mode||'normal')===(y.mode||'normal')&&y.locationId===x.locationId&&
+ !x.sets.some(a=>a.side&&y.sets.some(b=>a.side===b.side&&a.pair===b.pair)));
+}
+export function discardFragment(s,x,y){
+ if(!siblings(s,x).includes(y))throw Error('Keine passende Teilübung.');
+ const note=[y.note,x.note].filter(Boolean).join('\n');
+ if(note.length>5000)throw Error('Bitte die Notizen zuerst kürzen.');
+ for(const v of x.sets){clearEntry(s,x,v);v.basis=y.basis}
+ const first=s.items.indexOf(x)<s.items.indexOf(y);
+ y.sets=first?[...x.sets,...y.sets]:[...y.sets,...x.sets];
+ if(y.mode&&y.mode!=='normal')y.sets.sort((a,b)=>a.pair-b.pair||a.side.localeCompare(b.side));
+ y.note=note;
+ appendDeviation(s,y,'correction',equipmentLabel(x),equipmentLabel(y),'correction','Fehleintrag entfernt. Satzplätze ohne Leistungswerte übernommen.');
+ s.items.splice(s.items.indexOf(x),1);
+ return s.cursor=s.items.indexOf(y);
+}
+
 // A linked suggestion is rendered without creating performance. Freeze on first input.
-export function record(s,x,v,k,raw,r,prefs,at=Date.now()){
- const before=complete(v);if(before)v.completedOnce=true;
+const typing=new WeakSet();
+export function record(s,x,v,k,raw,r,prefs,at=Date.now(),defer=false){
+ const before=complete(v);if(before&&!typing.has(v))v.completedOnce=true;
  if(k==='weight'){
   v.manual=true;delete v.linked;
   if(!x.sourceWeight&&groups(x)[0].includes(v)&&r.value!=null&&v.basis!=='none')x.sourceWeight=v.id;
@@ -804,13 +858,22 @@ export function record(s,x,v,k,raw,r,prefs,at=Date.now()){
  }
  v.raw[k]=raw;v[k]=r.value;v.skipped=false;x.skipped=false;
  if(k==='weight'&&v.id===x.sourceWeight)linkWeights(x);
- if(!before&&complete(v)&&!v.completedOnce){
+ if(s.restClock?.ids.includes(v.id)&&!complete(v))stopRest(s);
+ if(defer&&!v.completedOnce){typing.add(v);return}
+ finishEntry(s,x,v,prefs,at,true);
+}
+export function finishEntry(s,x,v,prefs,at=Date.now(),direct=false){
+ if(!direct&&!typing.has(v))return false;
+ typing.delete(v);
+ if(complete(v)&&!v.completedOnce){
   v.completedOnce=true;
   const group=groups(x).find(g=>g.includes(v));
   if(s.state==='active'&&prefs.timer!==false&&(prefs.perSide||groupDone(group))){
-   const legacy=/^(\d+)\s*(min|s|sek)\.?$/i.exec(x.rest?.trim()||'');
-   const seconds=v.target.pause||x.pause||(legacy&&+legacy[1]*(legacy[2].toLowerCase()==='min'?60:1))||prefs.pause||90;
-   s.until=at+seconds*1000;
+   const range=pauseRange(x,v,prefs);
+   const part=prefs.perSide?[v]:group;
+   s.restClock={...range,start:at,ids:part.map(a=>a.id),label:x.name+' · Satz '+(prefs.perSide?setName(v,x.sets.indexOf(v)):v.pair??(x.sets.indexOf(v)+1))};
+   s.until=at+range.max*1000;
+   return true;
   }
  }
 }
@@ -851,6 +914,10 @@ function validateSplit(d,maps,check,date,tar){
   for(const c of p.changes)check(p.order.includes(c.id)&&date(c.date)&&typeof c.note==='string'&&c.note.trim(),'Planabweichung');
  }
  for(const s of d.sessions){
+  if(s.restClock!=null){
+   const c=s.restClock;
+   check(Number.isSafeInteger(c.start)&&parsePause(c.min)&&parsePause(c.max)&&c.min<=c.max&&typeof c.min==='number'&&typeof c.max==='number'&&typeof c.standard==='boolean'&&typeof c.label==='string'&&Array.isArray(c.ids)&&c.ids.length>=1&&c.ids.length<=2&&c.ids.every(k=>typeof k==='string')&&s.until===c.start+c.max*1000,'Satzpause');
+  }
   if(s.until!=null)check(Number.isSafeInteger(s.until),'Timer');
   if(s.feedback!=null)check(typeof s.feedback==='string','Rückmeldung');
   if(s.occurrenceKey){check(!seen.has(s.occurrenceKey)&&maps.templates.get(s.occurrenceKey)?.occurrence&&s.occurrenceKey===(maps.templates.get(s.planSnapshot.templateId)?.lineage||s.planSnapshot.templateId),'Vorkommen');seen.add(s.occurrenceKey)}

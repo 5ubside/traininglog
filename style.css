@@ -267,3 +267,13 @@ html::-webkit-scrollbar{display:none}}
 
 /* Only the page pan is locked. Pinch zoom and the separate picker stay available. */
 main:has(.numeric input[data-field]:focus:not([readonly]):not(:disabled)){touch-action:pinch-zoom}
+.entry-next{position:fixed;z-index:30;right:max(12px,env(safe-area-inset-right));width:auto;min-height:44px;padding:8px 18px;font-size:16px;border-radius:22px;box-shadow:0 3px 14px #0006}
+.pausebar .pause-info{display:grid;flex:1;min-width:0;gap:3px;font-size:13px;font-variant-numeric:tabular-nums}
+.pause-info small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#d4b7ff}
+.pause-info strong{font-size:16px}
+.pause-info progress{width:100%;height:7px;accent-color:#bd98ff}
+.pausebar[data-phase=ready]{border-color:#77e9b0;background:#172e29}
+.pausebar[data-phase=ready] strong{color:#77e9b0}
+.pausebar[data-phase=ready] progress{accent-color:#77e9b0}
+.pausebar[data-phase=late] strong{color:#ffd39e}
+body:has(.numeric input:focus) .pausebar{visibility:hidden}
